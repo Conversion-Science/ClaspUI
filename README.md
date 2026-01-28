@@ -6,15 +6,52 @@ A modern, professional Desktop GUI for the Google Apps Script CLI (`clasp`). Bui
 
 ## Features
 
+### Core Functionality
 - **Invisible Terminal**: All CLI operations happen behind the scenes. You see buttons and progress bars, not terminal complexity.
 - **Project Listing**: View all your Apps Script projects in a clean, searchable interface.
 - **One-Click Backup**: Download and automatically merge project files for easy GitHub backup.
-- **Auto-Merge**: All `.js` and `.gs` files are concatenated into a single `_MERGED.gs` file.
+- **Auto-Merge**: All `.js` and `.gs` files are concatenated into a single `_MERGED.md` Markdown file with syntax highlighting.
 - **Debug Logs**: Toggle detailed command output for troubleshooting when needed.
+
+### Manual Project Download
+- Download any Apps Script project by URL or Script ID
+- **Auto-validation**: Validates input automatically as you type or paste
+- **Project Name Auto-fetch**: Automatically retrieves the project name from your account
+- Supports all Google Apps Script URL formats
+
+### Push Code Feature
+- Upload local code changes back to Apps Script projects
+- Select folders with existing `.clasp.json` configuration
+- Progress tracking with step-by-step status updates
+- Warning prompts to prevent accidental overwrites
+
+### Settings & Configuration
+- **Persistent Settings**: Backup directory preferences saved across sessions
+- **One-Click Clasp Installation**: Install clasp automatically if not detected
+- **Default Backup Directory**: Set and save your preferred backup location
+
+## Supported URL Formats
+
+ClaspUI automatically extracts the Script ID from various URL formats:
+
+```
+https://script.google.com/d/SCRIPT_ID/edit
+https://script.google.com/home/projects/SCRIPT_ID/edit
+https://script.google.com/home/projects/SCRIPT_ID/settings
+https://script.google.com/home/projects/SCRIPT_ID/triggers
+https://script.google.com/home/projects/SCRIPT_ID/executions
+https://script.google.com/home/projects/SCRIPT_ID/projecthistory
+https://script.google.com/home/projects/SCRIPT_ID
+https://script.google.com/u/0/home/projects/SCRIPT_ID/edit
+https://script.google.com/u/1/home/projects/SCRIPT_ID/executions
+https://script.google.com/macros/d/SCRIPT_ID/edit
+```
+
+Or simply paste the Script ID directly.
 
 ## Prerequisites
 
-Before using ClaspUI, you need to have **clasp** installed globally:
+Before using ClaspUI, you need to have **Node.js** installed. ClaspUI can install clasp automatically, or you can install it manually:
 
 ```bash
 npm install -g @google/clasp
@@ -48,6 +85,11 @@ npm install -g @google/clasp
 # Build for current platform
 npm run dist
 
+# Build for specific platforms
+npm run dist:win    # Windows
+npm run dist:mac    # macOS
+npm run dist:linux  # Linux
+
 # Package without building installer
 npm run pack
 ```
@@ -65,7 +107,10 @@ claspui/
 │   ├── index.html       # Application UI
 │   ├── styles.css       # Styling (dark theme)
 │   └── renderer.js      # Frontend logic
-├── assets/              # Icons and images (create manually)
+├── assets/              # Icons and images
+│   ├── icon.ico         # Windows icon
+│   ├── icon.icns        # macOS icon
+│   └── icon.png         # Linux/general icon
 └── dist/                # Built applications (generated)
 ```
 
@@ -74,21 +119,41 @@ claspui/
 ### First Launch
 
 1. **Open ClaspUI** - The app will check if clasp is installed
-2. **Login** - Click "Login to Google" to authenticate via OAuth
-3. **Select Backup Directory** - Choose where to save your projects
+2. **Install Clasp** (if needed) - Click "Install Clasp Automatically" or install manually
+3. **Login** - Click "Login to Google" to authenticate via OAuth
+4. **Select Backup Directory** - Choose where to save your projects
 
 ### Downloading Projects
 
+#### From Project List
 1. Browse or search your Apps Script projects
 2. Click **Download** on any project
 3. The app will:
    - Create a folder named after the project
    - Clone all project files using `clasp clone`
-   - Merge all `.js`/`.gs` files into `[ProjectName]_MERGED.gs`
+   - Merge all `.js`/`.gs` files into `[ProjectName]_MERGED.md`
 4. Open the folder or drag it to GitHub Desktop
+
+#### Manual Download
+1. Navigate to the **Manual Add** tab
+2. Paste a project URL or Script ID
+3. The input auto-validates - wait for "Valid" indicator
+4. Project name auto-fills if found in your account
+5. Click **Download Project**
+
+### Pushing Code
+
+1. Navigate to the **Push Code** tab
+2. Click **Browse** to select a project folder
+3. The folder must contain a valid `.clasp.json` file
+4. Verify the Script ID is detected
+5. Click **Push to Apps Script**
+
+> ⚠️ **Warning**: Pushing will overwrite the current code in Apps Script. Make sure you have a backup!
 
 ### Settings
 
+- **Default Backup Directory**: Set where projects are downloaded by default
 - **Debug Logs**: Enable to see detailed command output for troubleshooting
 
 ## Technical Details
@@ -98,13 +163,13 @@ claspui/
 - **Frontend**: Pure HTML/CSS/JS with a professional dark theme
 - **Backend**: Node.js main process using `child_process` for shell commands
 - **IPC**: Secure context-isolated communication between processes
-- **File Merging**: Native Node.js implementation (no external libraries)
+- **File Merging**: Native Node.js implementation with Markdown output
 
 ### Key Technologies
 
 | Component | Technology |
 |-----------|------------|
-| Framework | Electron 28+ |
+| Framework | Electron 35+ |
 | UI | Custom CSS with CSS Variables |
 | Fonts | Plus Jakarta Sans, JetBrains Mono |
 | Shell | child_process.exec/spawn |
@@ -121,7 +186,7 @@ claspui/
 
 ### "clasp not found"
 
-Ensure clasp is installed globally:
+Click "Install Clasp Automatically" in the app, or install manually:
 ```bash
 npm install -g @google/clasp
 ```
@@ -148,6 +213,12 @@ cd /path/to/claspui
 npm start
 ```
 
+### Push not working
+
+1. Ensure the folder contains a valid `.clasp.json` file
+2. Check that you have write access to the Apps Script project
+3. Verify you're logged into the correct Google account
+
 ## API Reference (for developers)
 
 The renderer process has access to `window.claspui` with these methods:
@@ -155,26 +226,38 @@ The renderer process has access to `window.claspui` with these methods:
 ```javascript
 // System
 await claspui.checkStatus()      // Check clasp & login status
+await claspui.installClasp()     // Auto-install clasp globally
 await claspui.openFolder(path)   // Open folder in file explorer
 await claspui.openExternal(url)  // Open URL in browser
 await claspui.getAppInfo()       // Get app version info
+
+// Settings
+await claspui.getDefaultDir()    // Get default backup directory
+await claspui.setDefaultDir(path)// Set default backup directory
 
 // Clasp Operations
 await claspui.login()            // Start OAuth login
 await claspui.logout()           // Logout and clear credentials
 await claspui.listProjects()     // List all Apps Script projects
+await claspui.validateScriptId(input) // Validate URL or Script ID
+await claspui.getProjectName(id) // Get project name by Script ID
 await claspui.downloadProject({  // Download and merge a project
   projectId: 'xxx',
   projectName: 'My Project',
   backupDir: '/path/to/backups'
 })
+await claspui.pushProject({      // Push code to Apps Script
+  folderPath: '/path/to/project'
+})
 
 // Dialogs
-await claspui.selectDirectory()  // Open folder selection dialog
+await claspui.selectDirectory()      // Open folder selection dialog
+await claspui.selectFolderForPush()  // Select folder for push
 
 // Events
 claspui.onDownloadProgress(callback)  // Listen for download progress
 claspui.onBatchProgress(callback)     // Listen for batch download progress
+claspui.onPushProgress(callback)      // Listen for push progress
 ```
 
 ## Contributing
@@ -190,3 +273,17 @@ MIT License - see LICENSE file for details.
 - [clasp](https://github.com/google/clasp) - The Apps Script CLI
 - [Electron](https://www.electronjs.org/) - Cross-platform desktop apps
 - [Code Combiner](https://github.com/chandrath/Simple-Code-Combiner) - Inspiration for file merging logic
+
+## Changelog
+
+### v1.0.3
+- Added Push Code feature to upload local code to Apps Script
+- Added one-click clasp installation
+- Added persistent settings for default backup directory
+- Auto-validation on script ID/URL input with debounce
+- Auto-fetch project name from user's account
+- Expanded supported URL formats (settings, triggers, executions, projecthistory)
+- Simplified validation feedback (shows "Valid"/"Invalid")
+- Improved UI spacing and layout consistency
+- Fixed race conditions in login handler
+- Custom application icons and branding
