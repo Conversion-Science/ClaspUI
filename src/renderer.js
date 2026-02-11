@@ -15,36 +15,42 @@ const state = {
   projects: [],
   filteredProjects: [],
   backupDir: '',
+  defaultDir: '',
   debugEnabled: false,
   debugLogs: [],
   manualScriptId: null,
-  manualValidated: false
+  manualValidated: false,
+  manualProjectName: null,
+  validationPending: false,
+  // Push state
+  pushFolderPath: '',
+  pushScriptId: '',
+  pushConfig: null
 };
+
+// Debounce timer for auto-validation
+let validationDebounceTimer = null;
+const VALIDATION_DEBOUNCE_MS = 500;
+
+// Current download directory for modal
+let currentDownloadDir = null;
 
 // ============================================================================
 // DOM ELEMENTS
 // ============================================================================
 
 const elements = {
-  // Status
   statusBadge: document.getElementById('statusBadge'),
-
-  // Screens
   initScreen: document.getElementById('initScreen'),
   dashboardScreen: document.getElementById('dashboardScreen'),
   initStatus: document.getElementById('initStatus'),
   initActions: document.getElementById('initActions'),
-
-  // User info
   userEmail: document.getElementById('userEmail'),
-
-  // Navigation
   navItems: document.querySelectorAll('.nav-item'),
   projectsView: document.getElementById('projectsView'),
   manualView: document.getElementById('manualView'),
+  pushView: document.getElementById('pushView'),
   settingsView: document.getElementById('settingsView'),
-
-  // Projects
   projectCount: document.getElementById('projectCount'),
   searchInput: document.getElementById('searchInput'),
   refreshBtn: document.getElementById('refreshBtn'),
@@ -53,8 +59,6 @@ const elements = {
   projectsLoading: document.getElementById('projectsLoading'),
   projectsEmpty: document.getElementById('projectsEmpty'),
   projectsList: document.getElementById('projectsList'),
-
-  // Manual Add
   manualInput: document.getElementById('manualInput'),
   manualProjectName: document.getElementById('manualProjectName'),
   manualBackupDir: document.getElementById('manualBackupDir'),
@@ -62,8 +66,13 @@ const elements = {
   validateBtn: document.getElementById('validateBtn'),
   manualDownloadBtn: document.getElementById('manualDownloadBtn'),
   validationResult: document.getElementById('validationResult'),
-
-  // Settings
+  // Push elements
+  pushSelectFolderBtn: document.getElementById('pushSelectFolderBtn'),
+  pushFolderPath: document.getElementById('pushFolderPath'),
+  pushScriptId: document.getElementById('pushScriptId'),
+  pushBtn: document.getElementById('pushBtn'),
+  pushResult: document.getElementById('pushResult'),
+  // Settings elements
   debugToggle: document.getElementById('debugToggle'),
   debugSection: document.getElementById('debugSection'),
   debugLogs: document.getElementById('debugLogs'),
@@ -71,7 +80,9 @@ const elements = {
   appVersion: document.getElementById('appVersion'),
   appPlatform: document.getElementById('appPlatform'),
   appElectron: document.getElementById('appElectron'),
-
+  defaultDirInput: document.getElementById('defaultDirInput'),
+  defaultDirSelectBtn: document.getElementById('defaultDirSelectBtn'),
+  defaultDirSaveBtn: document.getElementById('defaultDirSaveBtn'),
   // Modal
   downloadModal: document.getElementById('downloadModal'),
   downloadProjectName: document.getElementById('downloadProjectName'),
@@ -80,7 +91,6 @@ const elements = {
   downloadErrorText: document.getElementById('downloadErrorText'),
   downloadCloseBtn: document.getElementById('downloadCloseBtn'),
   downloadOpenFolderBtn: document.getElementById('downloadOpenFolderBtn'),
-
   // Other
   logoutBtn: document.getElementById('logoutBtn'),
   toastContainer: document.getElementById('toastContainer')
@@ -90,32 +100,22 @@ const elements = {
 // UTILITY FUNCTIONS
 // ============================================================================
 
-/**
- * Add a log entry to debug logs
- * @param {string} message - Log message
- * @param {string} type - Log type (info, success, error)
- */
 function addLog(message, type = 'info') {
   const timestamp = new Date().toLocaleTimeString();
   const logEntry = `[${timestamp}] [${type.toUpperCase()}] ${message}`;
   state.debugLogs.push(logEntry);
 
-  if (state.debugEnabled) {
-    elements.debugLogs.querySelector('pre').textContent = state.debugLogs.join('\n');
-    elements.debugLogs.scrollTop = elements.debugLogs.scrollHeight;
+  if (state.debugEnabled && elements.debugLogs) {
+    const pre = elements.debugLogs.querySelector('pre');
+    if (pre) {
+      pre.textContent = state.debugLogs.join('\n');
+      elements.debugLogs.scrollTop = elements.debugLogs.scrollHeight;
+    }
   }
 
   console.log(logEntry);
 }
 
-/**
- * Show a toast notification
- * @param {object} options - Toast options
- * @param {string} options.title - Toast title
- * @param {string} options.message - Toast message
- * @param {string} options.type - Toast type (success, error, warning)
- * @param {number} options.duration - Duration in ms (default: 4000)
- */
 function showToast({ title, message, type = 'info', duration = 4000 }) {
   const toast = document.createElement('div');
   toast.className = `toast ${type}`;
@@ -142,66 +142,224 @@ function showToast({ title, message, type = 'info', duration = 4000 }) {
   `;
 
   elements.toastContainer.appendChild(toast);
-
-  const closeBtn = toast.querySelector('.toast-close');
-  closeBtn.addEventListener('click', () => removeToast(toast));
-
+  toast.querySelector('.toast-close').addEventListener('click', () => removeToast(toast));
   setTimeout(() => removeToast(toast), duration);
 }
 
-/**
- * Remove a toast notification
- * @param {HTMLElement} toast - Toast element
- */
 function removeToast(toast) {
   toast.classList.add('removing');
   setTimeout(() => toast.remove(), 200);
 }
 
-/**
- * Update the status badge
- * @param {string} status - Status type (checking, connected, disconnected)
- * @param {string} text - Status text
- */
 function updateStatusBadge(status, text) {
   elements.statusBadge.className = `status-badge ${status}`;
   elements.statusBadge.querySelector('.status-text').textContent = text;
 }
 
+function escapeHtml(text) {
+  const div = document.createElement('div');
+  div.textContent = text;
+  return div.innerHTML;
+}
+
+// ============================================================================
+// MODAL SYSTEM
+// ============================================================================
+
 /**
- * Render the initialization status items
+ * Show a custom modal dialog
+ * @param {string} title - Modal title
+ * @param {string} content - HTML content for the modal body
+ * @param {Array} buttons - Array of button configurations {text, action, primary, danger}
  */
+function showModal(title, content, buttons = []) {
+  // Remove existing modal if any
+  const existingModal = document.getElementById('customModal');
+  if (existingModal) {
+    existingModal.remove();
+  }
+
+  const modal = document.createElement('div');
+  modal.id = 'customModal';
+  modal.className = 'modal';
+  
+  const buttonsHtml = buttons.map(btn => {
+    const btnClass = btn.danger ? 'btn btn-danger' : (btn.primary ? 'btn btn-primary' : 'btn btn-secondary');
+    return `<button class="${btnClass}" data-action="${btn.text}">${btn.text}</button>`;
+  }).join('');
+
+  modal.innerHTML = `
+    <div class="modal-backdrop"></div>
+    <div class="modal-content">
+      <div class="modal-header">
+        <h3>${title}</h3>
+      </div>
+      <div class="modal-body">
+        ${content}
+      </div>
+      <div class="modal-footer">
+        ${buttonsHtml}
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(modal);
+
+  // Add event listeners to buttons
+  buttons.forEach(btn => {
+    const buttonEl = modal.querySelector(`[data-action="${btn.text}"]`);
+    if (buttonEl && btn.action) {
+      buttonEl.addEventListener('click', () => {
+        btn.action();
+        if (!btn.keepOpen) {
+          hideModal('customModal');
+        }
+      });
+    }
+  });
+
+  // Close on backdrop click (unless explicitly prevented)
+  modal.querySelector('.modal-backdrop').addEventListener('click', () => {
+    hideModal('customModal');
+  });
+}
+
+/**
+ * Show a confirmation modal
+ * @param {string} title - Confirmation title
+ * @param {string} message - Confirmation message
+ * @param {Function} onConfirm - Callback when confirmed
+ * @param {string} confirmText - Text for confirm button (default: 'Confirm')
+ * @param {string} cancelText - Text for cancel button (default: 'Cancel')
+ * @param {boolean} isDangerous - Whether this is a dangerous action (red button)
+ */
+function showConfirmModal(title, message, onConfirm, confirmText = 'Confirm', cancelText = 'Cancel', isDangerous = false) {
+  // Remove existing modal if any
+  const existingModal = document.getElementById('confirmModal');
+  if (existingModal) {
+    existingModal.remove();
+  }
+
+  const modal = document.createElement('div');
+  modal.id = 'confirmModal';
+  modal.className = 'modal';
+
+  const iconColor = isDangerous ? 'var(--error)' : 'var(--warning)';
+  const iconBg = isDangerous ? 'var(--error-bg)' : 'var(--warning-bg)';
+
+  modal.innerHTML = `
+    <div class="modal-backdrop"></div>
+    <div class="modal-content confirm-modal">
+      <div class="modal-body">
+        <div class="confirm-icon" style="background: ${iconBg}; color: ${iconColor};">
+          <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M12 9v4m0 4h.01M12 2l10 18H2L12 2z"/>
+          </svg>
+        </div>
+        <div class="confirm-title">${title}</div>
+        <p class="confirm-message">${message}</p>
+      </div>
+      <div class="modal-footer">
+        <button class="btn btn-secondary" id="confirmCancelBtn">${cancelText}</button>
+        <button class="btn ${isDangerous ? 'btn-danger' : 'btn-primary'}" id="confirmOkBtn">${confirmText}</button>
+      </div>
+    </div>
+  `;
+
+  document.body.appendChild(modal);
+
+  // Event listeners
+  modal.querySelector('#confirmCancelBtn').addEventListener('click', () => {
+    hideModal('confirmModal');
+  });
+
+  modal.querySelector('#confirmOkBtn').addEventListener('click', () => {
+    hideModal('confirmModal');
+    if (onConfirm) onConfirm();
+  });
+
+  modal.querySelector('.modal-backdrop').addEventListener('click', () => {
+    hideModal('confirmModal');
+  });
+}
+
+/**
+ * Hide a modal by ID
+ */
+function hideModal(modalId) {
+  const modal = document.getElementById(modalId);
+  if (modal) {
+    modal.remove();
+  }
+}
+
+// ============================================================================
+// SCREEN MANAGEMENT
+// ============================================================================
+
+function showInitScreen() {
+  elements.initScreen.classList.remove('hidden');
+  elements.dashboardScreen.classList.add('hidden');
+  renderInitStatus();
+  renderInitActions();
+}
+
+function showDashboard() {
+  elements.initScreen.classList.add('hidden');
+  elements.dashboardScreen.classList.remove('hidden');
+  elements.userEmail.textContent = state.userEmail || 'Unknown';
+  updateStatusBadge('connected', 'Connected');
+}
+
+function switchView(viewName) {
+  elements.navItems.forEach(item => {
+    item.classList.toggle('active', item.dataset.view === viewName);
+  });
+
+  // Hide all views
+  ['projectsView', 'manualView', 'pushView', 'settingsView'].forEach(view => {
+    if (elements[view]) {
+      elements[view].classList.add('hidden');
+      elements[view].classList.remove('active');
+    }
+  });
+
+  // Show selected view
+  const viewMap = {
+    projects: elements.projectsView,
+    manual: elements.manualView,
+    push: elements.pushView,
+    settings: elements.settingsView
+  };
+
+  if (viewMap[viewName]) {
+    viewMap[viewName].classList.remove('hidden');
+    viewMap[viewName].classList.add('active');
+    
+    // Sync backup directory when switching to manual view
+    if (viewName === 'manual' && elements.manualBackupDir) {
+      elements.manualBackupDir.value = state.backupDir || state.defaultDir;
+    }
+  }
+}
+
+// ============================================================================
+// INITIALIZATION STATUS
+// ============================================================================
+
 function renderInitStatus() {
   const items = [];
 
-  // Clasp status
   if (state.claspInstalled) {
-    items.push({
-      status: 'success',
-      icon: 'M20 6L9 17l-5-5',
-      text: `clasp v${state.claspVersion} installed`
-    });
+    items.push({ status: 'success', icon: 'M20 6L9 17l-5-5', text: `clasp v${state.claspVersion} installed` });
   } else {
-    items.push({
-      status: 'error',
-      icon: 'M18 6L6 18M6 6l12 12',
-      text: 'clasp not found - install with: npm i -g @google/clasp'
-    });
+    items.push({ status: 'error', icon: 'M18 6L6 18M6 6l12 12', text: 'clasp not found - install with: npm i -g @google/clasp' });
   }
 
-  // Login status
   if (state.isLoggedIn) {
-    items.push({
-      status: 'success',
-      icon: 'M20 6L9 17l-5-5',
-      text: `Logged in as ${state.userEmail}`
-    });
+    items.push({ status: 'success', icon: 'M20 6L9 17l-5-5', text: `Logged in as ${state.userEmail}` });
   } else if (state.claspInstalled) {
-    items.push({
-      status: 'pending',
-      icon: 'M12 2v10m0 4h.01',
-      text: 'Not logged in'
-    });
+    items.push({ status: 'pending', icon: 'M12 2v10m0 4h.01', text: 'Not logged in' });
   }
 
   elements.initStatus.innerHTML = items.map(item => `
@@ -214,20 +372,34 @@ function renderInitStatus() {
   `).join('');
 }
 
-/**
- * Render the initialization action buttons
- */
 function renderInitActions() {
   let html = '';
 
   if (!state.claspInstalled) {
     html = `
-      <button class="btn btn-primary btn-lg" onclick="window.claspui.openExternal('https://github.com/google/clasp#install')">
-        View Installation Guide
-      </button>
-      <button class="btn btn-secondary btn-lg" onclick="checkSystemStatus()">
-        Check Again
-      </button>
+      <div style="display: flex; flex-direction: column; gap: var(--space-md); align-items: center;">
+        <button class="btn btn-primary btn-lg" id="autoInstallBtn">
+          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
+            <polyline points="7,10 12,15 17,10"/>
+            <line x1="12" y1="15" x2="12" y2="3"/>
+          </svg>
+          <span>Install Clasp Automatically</span>
+        </button>
+        
+        <div style="display: flex; gap: var(--space-sm);">
+          <button class="btn btn-secondary" onclick="window.claspui.openExternal('https://github.com/google/clasp#install')">
+            View Manual Guide
+          </button>
+          <button class="btn btn-secondary" onclick="checkSystemStatus()">
+            Check Again
+          </button>
+        </div>
+        
+        <p style="color: var(--text-tertiary); font-size: var(--text-sm); margin-top: var(--space-sm);">
+          Automatic installation may require administrator privileges
+        </p>
+      </div>
     `;
   } else if (!state.isLoggedIn) {
     html = `
@@ -247,66 +419,15 @@ function renderInitActions() {
 
   elements.initActions.innerHTML = html;
 
-  // Attach login handler
   const loginBtn = document.getElementById('loginBtn');
   if (loginBtn) {
     loginBtn.addEventListener('click', handleLogin);
   }
-}
 
-// ============================================================================
-// SCREEN MANAGEMENT
-// ============================================================================
-
-/**
- * Show the initialization screen
- */
-function showInitScreen() {
-  elements.initScreen.classList.remove('hidden');
-  elements.dashboardScreen.classList.add('hidden');
-  renderInitStatus();
-  renderInitActions();
-}
-
-/**
- * Show the dashboard screen
- */
-function showDashboard() {
-  elements.initScreen.classList.add('hidden');
-  elements.dashboardScreen.classList.remove('hidden');
-  elements.userEmail.textContent = state.userEmail || 'Unknown';
-  updateStatusBadge('connected', 'Connected');
-}
-
-/**
- * Switch between views (projects, manual, settings)
- * @param {string} viewName - View name
- */
-function switchView(viewName) {
-  elements.navItems.forEach(item => {
-    item.classList.toggle('active', item.dataset.view === viewName);
-  });
-
-  // Hide all views
-  elements.projectsView.classList.add('hidden');
-  elements.projectsView.classList.remove('active');
-  elements.manualView.classList.add('hidden');
-  elements.manualView.classList.remove('active');
-  elements.settingsView.classList.add('hidden');
-  elements.settingsView.classList.remove('active');
-
-  // Show selected view
-  if (viewName === 'projects') {
-    elements.projectsView.classList.remove('hidden');
-    elements.projectsView.classList.add('active');
-  } else if (viewName === 'manual') {
-    elements.manualView.classList.remove('hidden');
-    elements.manualView.classList.add('active');
-    // Sync backup directory
-    elements.manualBackupDir.value = state.backupDir;
-  } else if (viewName === 'settings') {
-    elements.settingsView.classList.remove('hidden');
-    elements.settingsView.classList.add('active');
+  // ADD THIS: Attach auto-install handler
+  const autoInstallBtn = document.getElementById('autoInstallBtn');
+  if (autoInstallBtn) {
+    autoInstallBtn.addEventListener('click', handleAutoInstall);
   }
 }
 
@@ -314,9 +435,6 @@ function switchView(viewName) {
 // PROJECT MANAGEMENT
 // ============================================================================
 
-/**
- * Render the projects list
- */
 function renderProjects() {
   const projects = state.filteredProjects.length > 0 || elements.searchInput.value
     ? state.filteredProjects
@@ -360,9 +478,6 @@ function renderProjects() {
   `).join('');
 }
 
-/**
- * Filter projects based on search input
- */
 function filterProjects() {
   const query = elements.searchInput.value.toLowerCase().trim();
 
@@ -378,9 +493,6 @@ function filterProjects() {
   renderProjects();
 }
 
-/**
- * Load projects from clasp
- */
 async function loadProjects() {
   elements.projectsLoading.classList.remove('hidden');
   elements.projectsList.classList.add('hidden');
@@ -398,45 +510,45 @@ async function loadProjects() {
       renderProjects();
     } else {
       addLog(`Failed to load projects: ${result.error}`, 'error');
-      showToast({
-        title: 'Failed to load projects',
-        message: result.error,
-        type: 'error'
-      });
+      showToast({ title: 'Failed to load projects', message: result.error, type: 'error' });
       elements.projectsEmpty.classList.remove('hidden');
     }
   } catch (error) {
     addLog(`Error loading projects: ${error.message}`, 'error');
-    showToast({
-      title: 'Error',
-      message: error.message,
-      type: 'error'
-    });
+    showToast({ title: 'Error', message: error.message, type: 'error' });
   } finally {
     elements.projectsLoading.classList.add('hidden');
   }
 }
 
 // ============================================================================
-// MANUAL ADD
+// MANUAL ADD - WITH AUTO-VALIDATION
 // ============================================================================
 
 /**
- * Validate the manual script ID input
+ * Validate the manual script ID input (can be called manually or auto-triggered)
  */
-async function validateManualInput() {
+async function validateManualInput(isAutoValidate = false) {
   const input = elements.manualInput.value.trim();
 
   if (!input) {
-    showValidationResult(false, 'Please enter a URL or Script ID');
+    if (!isAutoValidate) {
+      showValidationResult(false, 'Please enter a URL or Script ID');
+    }
     return;
   }
 
+  // Show validating state
+  state.validationPending = true;
   elements.validateBtn.disabled = true;
   elements.validateBtn.innerHTML = `
     <div class="spinner" style="width:16px;height:16px;border-width:2px;"></div>
     <span>Validating...</span>
   `;
+  
+  if (isAutoValidate) {
+    showValidationResult('pending', 'Validating...');
+  }
 
   try {
     const result = await window.claspui.validateScriptId(input);
@@ -444,23 +556,31 @@ async function validateManualInput() {
     if (result.success) {
       state.manualScriptId = result.scriptId;
       state.manualValidated = true;
-      showValidationResult(true, `Valid Script ID: ${result.scriptId}`);
+      showValidationResult(true, 'Valid');
       elements.manualDownloadBtn.disabled = false;
       addLog(`Validated script ID: ${result.scriptId}`, 'success');
+      
+      // Auto-fetch project name
+      await fetchProjectName(result.scriptId);
     } else {
       state.manualScriptId = null;
       state.manualValidated = false;
-      showValidationResult(false, result.error);
+      showValidationResult(false, 'Invalid');
       elements.manualDownloadBtn.disabled = true;
-      addLog(`Validation failed: ${result.error}`, 'error');
+      if (!isAutoValidate) {
+        addLog(`Validation failed: ${result.error}`, 'error');
+      }
     }
   } catch (error) {
     state.manualScriptId = null;
     state.manualValidated = false;
-    showValidationResult(false, error.message);
+    showValidationResult(false, 'Invalid');
     elements.manualDownloadBtn.disabled = true;
-    addLog(`Validation error: ${error.message}`, 'error');
+    if (!isAutoValidate) {
+      addLog(`Validation error: ${error.message}`, 'error');
+    }
   } finally {
+    state.validationPending = false;
     elements.validateBtn.disabled = false;
     elements.validateBtn.innerHTML = `
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -472,63 +592,214 @@ async function validateManualInput() {
 }
 
 /**
- * Show validation result
- * @param {boolean} success - Whether validation succeeded
- * @param {string} message - Result message
+ * Fetch project name from clasp list using script ID
  */
-function showValidationResult(success, message) {
-  elements.validationResult.classList.remove('hidden', 'success', 'error');
-  elements.validationResult.classList.add(success ? 'success' : 'error');
-  elements.validationResult.querySelector('.validation-text').textContent = message;
+async function fetchProjectName(scriptId) {
+  try {
+    addLog(`Fetching project name for ${scriptId}...`);
+    const result = await window.claspui.getProjectName(scriptId);
+    
+    if (result.success && result.name) {
+      state.manualProjectName = result.name;
+      elements.manualProjectName.value = result.name;
+      addLog(`Found project name: ${result.name}`, 'success');
+      
+      // Update validation result to show just "Valid" with name context
+      showValidationResult(true, `Valid - ${result.name}`);
+    } else {
+      addLog('Project name not found in your account', 'info');
+    }
+  } catch (error) {
+    addLog(`Could not fetch project name: ${error.message}`, 'info');
+  }
 }
 
 /**
- * Handle manual download
+ * Handle input change with debounced auto-validation
  */
+function handleManualInputChange() {
+  // Clear previous timer
+  if (validationDebounceTimer) {
+    clearTimeout(validationDebounceTimer);
+  }
+  
+  // Reset validation state
+  state.manualScriptId = null;
+  state.manualValidated = false;
+  state.manualProjectName = null;
+  elements.manualDownloadBtn.disabled = true;
+  
+  const input = elements.manualInput.value.trim();
+  
+  if (!input) {
+    elements.validationResult.classList.add('hidden');
+    return;
+  }
+  
+  // Show pending state immediately
+  showValidationResult('pending', 'Will validate automatically...');
+  
+  // Debounce auto-validation
+  validationDebounceTimer = setTimeout(() => {
+    validateManualInput(true);
+  }, VALIDATION_DEBOUNCE_MS);
+}
+
+function showValidationResult(success, message) {
+  elements.validationResult.classList.remove('hidden', 'success', 'error', 'pending');
+  
+  if (success === 'pending') {
+    elements.validationResult.classList.add('pending');
+    elements.validationResult.querySelector('.validation-icon').innerHTML = `
+      <div class="spinner" style="width:16px;height:16px;border-width:2px;"></div>
+    `;
+  } else {
+    elements.validationResult.classList.add(success ? 'success' : 'error');
+    elements.validationResult.querySelector('.validation-icon').innerHTML = success
+      ? `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6L9 17l-5-5"/></svg>`
+      : `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>`;
+  }
+  
+  elements.validationResult.querySelector('.validation-text').textContent = message;
+}
+
 async function handleManualDownload() {
   if (!state.manualScriptId || !state.manualValidated) {
-    showToast({
-      title: 'Please validate first',
-      message: 'Click Validate to verify the Script ID',
-      type: 'warning'
-    });
+    showToast({ title: 'Please validate first', message: 'Click Validate to verify the Script ID', type: 'warning' });
     return;
   }
 
   const projectName = elements.manualProjectName.value.trim() || `Manual_Project_${Date.now()}`;
-  const backupDir = elements.manualBackupDir.value || state.backupDir;
+  const backupDir = elements.manualBackupDir.value || state.backupDir || state.defaultDir;
 
   if (!backupDir) {
-    showToast({
-      title: 'No backup directory',
-      message: 'Please select a backup directory',
-      type: 'warning'
-    });
+    showToast({ title: 'No backup directory', message: 'Please select a backup directory', type: 'warning' });
     return;
   }
 
   await handleDownload(state.manualScriptId, projectName);
 
-  // Clear form on success
+  // Clear form
   elements.manualInput.value = '';
   elements.manualProjectName.value = '';
-  elements.validationResult.classList.add('hidden');
   state.manualScriptId = null;
   state.manualValidated = false;
+  state.manualProjectName = null;
+  elements.validationResult.classList.add('hidden');
   elements.manualDownloadBtn.disabled = true;
 }
 
 // ============================================================================
-// DOWNLOAD MANAGEMENT
+// PUSH CODE
 // ============================================================================
 
-let currentDownloadDir = '';
+async function handleSelectFolderForPush() {
+  try {
+    const result = await window.claspui.selectFolderForPush();
+    
+    if (result.canceled) {
+      return;
+    }
+    
+    if (!result.success) {
+      showToast({ title: 'Invalid Folder', message: result.error, type: 'error' });
+      elements.pushFolderPath.value = '';
+      elements.pushBtn.disabled = true;
+      document.getElementById('pushScriptIdGroup').style.display = 'none';
+      return;
+    }
+    
+    // Valid folder with .clasp.json
+    state.pushFolderPath = result.path;
+    state.pushScriptId = result.scriptId;
+    state.pushConfig = result.config;
+    
+    elements.pushFolderPath.value = result.path;
+    elements.pushScriptId.textContent = result.scriptId;
+    document.getElementById('pushScriptIdGroup').style.display = 'block';
+    elements.pushBtn.disabled = false;
+    
+    addLog(`Selected push folder: ${result.path}`, 'success');
+    addLog(`Script ID: ${result.scriptId}`, 'info');
+    
+  } catch (error) {
+    showToast({ title: 'Error', message: error.message, type: 'error' });
+  }
+}
 
-/**
- * Show the download modal
- * @param {string} projectName - Project name
- */
+async function handlePush() {
+  if (!state.pushFolderPath || !state.pushScriptId) {
+    showToast({ title: 'No folder selected', message: 'Please select a project folder first', type: 'warning' });
+    return;
+  }
+  
+  const pushResultEl = elements.pushResult;
+  pushResultEl.classList.remove('hidden', 'success', 'error');
+  pushResultEl.classList.add('pending');
+  pushResultEl.innerHTML = `
+    <div class="spinner" style="width:16px;height:16px;border-width:2px;"></div>
+    <span>Pushing to Apps Script...</span>
+  `;
+  
+  elements.pushBtn.disabled = true;
+  
+  addLog(`Starting push from: ${state.pushFolderPath}`);
+  
+  try {
+    const result = await window.claspui.pushProject({ folderPath: state.pushFolderPath });
+    
+    if (result.success) {
+      pushResultEl.classList.remove('pending');
+      pushResultEl.classList.add('success');
+      pushResultEl.innerHTML = `
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <path d="M20 6L9 17l-5-5"/>
+        </svg>
+        <span>Successfully pushed ${result.filesPushed} files to Apps Script</span>
+      `;
+      
+      addLog(`Push successful: ${result.filesPushed} files pushed`, 'success');
+      showToast({ title: 'Push successful', message: `${result.filesPushed} files pushed to Apps Script`, type: 'success' });
+    } else {
+      pushResultEl.classList.remove('pending');
+      pushResultEl.classList.add('error');
+      pushResultEl.innerHTML = `
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <circle cx="12" cy="12" r="10"/>
+          <line x1="12" y1="8" x2="12" y2="12"/>
+          <line x1="12" y1="16" x2="12.01" y2="16"/>
+        </svg>
+        <span>${result.error}</span>
+      `;
+      
+      addLog(`Push failed: ${result.error}`, 'error');
+      showToast({ title: 'Push failed', message: result.error, type: 'error' });
+    }
+  } catch (error) {
+    pushResultEl.classList.remove('pending');
+    pushResultEl.classList.add('error');
+    pushResultEl.innerHTML = `
+      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <circle cx="12" cy="12" r="10"/>
+        <line x1="12" y1="8" x2="12" y2="12"/>
+        <line x1="12" y1="16" x2="12.01" y2="16"/>
+      </svg>
+      <span>${error.message}</span>
+    `;
+    
+    addLog(`Push error: ${error.message}`, 'error');
+    showToast({ title: 'Error', message: error.message, type: 'error' });
+  } finally {
+    elements.pushBtn.disabled = false;
+  }
+}
+
+// ============================================================================
+// DOWNLOAD
+// ============================================================================
+
 function showDownloadModal(projectName) {
+  currentDownloadDir = null;
   elements.downloadProjectName.textContent = projectName;
   elements.downloadSteps.innerHTML = '';
   elements.downloadError.classList.add('hidden');
@@ -537,62 +808,45 @@ function showDownloadModal(projectName) {
   elements.downloadModal.classList.remove('hidden');
 }
 
-/**
- * Hide the download modal
- */
 function hideDownloadModal() {
   elements.downloadModal.classList.add('hidden');
 }
 
-/**
- * Update download progress in the modal
- * @param {object} data - Progress data
- */
 function updateDownloadProgress(data) {
-  const steps = data.steps || [];
-
-  elements.downloadSteps.innerHTML = steps.map((step, index) => `
+  const stepsHtml = data.steps.map((step, index) => `
     <div class="download-step ${step.status}">
       <div class="step-indicator">
-        ${step.status === 'complete' ? '✓' : step.status === 'error' ? '✗' : index + 1}
+        ${step.status === 'running' 
+          ? '<div class="spinner" style="width:16px;height:16px;border-width:2px;"></div>'
+          : step.status === 'complete'
+            ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>'
+            : step.status === 'error'
+              ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M18 6L6 18M6 6l12 12"/></svg>'
+              : index + 1
+        }
       </div>
-      <div class="step-label">${step.step}</div>
+      <span class="step-label">${step.step}</span>
     </div>
   `).join('');
-
-  if (data.error) {
-    elements.downloadCloseBtn.classList.remove('hidden');
-  }
+  
+  elements.downloadSteps.innerHTML = stepsHtml;
 }
 
-/**
- * Show download error
- * @param {string} message - Error message
- */
-function showDownloadError(message) {
+function showDownloadError(error) {
   elements.downloadError.classList.remove('hidden');
-  elements.downloadErrorText.textContent = message;
+  elements.downloadErrorText.textContent = error;
 }
 
-/**
- * Handle project download
- * @param {string} projectId - Project script ID
- * @param {string} projectName - Project name
- */
 async function handleDownload(projectId, projectName) {
-  const backupDir = state.backupDir || elements.manualBackupDir.value;
+  const backupDir = elements.backupDirInput?.value || elements.manualBackupDir?.value || state.backupDir || state.defaultDir;
 
   if (!backupDir) {
-    showToast({
-      title: 'No backup directory',
-      message: 'Please select a backup directory first',
-      type: 'warning'
-    });
+    showToast({ title: 'No backup directory', message: 'Please select a backup directory first', type: 'warning' });
     return;
   }
 
   showDownloadModal(projectName);
-  addLog(`Starting download: ${projectName} (${projectId})`);
+  addLog(`Starting download: ${projectName}`);
 
   try {
     const result = await window.claspui.downloadProject({
@@ -603,47 +857,26 @@ async function handleDownload(projectId, projectName) {
 
     if (result.success) {
       currentDownloadDir = result.projectDir;
-      
       const codeFilesCount = result.codeFiles?.length || 0;
-      addLog(`Download complete: ${result.files.length} files (${codeFilesCount} code files)`, 'success');
+      addLog(`Downloaded ${codeFilesCount} code files to ${result.projectDir}`, 'success');
 
       if (result.mergeResult?.outputFile) {
         addLog(`Merged ${result.mergeResult.filesMerged} files into ${result.mergeResult.outputFileName}`, 'success');
       }
 
-      showToast({
-        title: 'Download complete!',
-        message: `${projectName} - ${codeFilesCount} code files saved`,
-        type: 'success'
-      });
-
+      showToast({ title: 'Download complete!', message: `${projectName} - ${codeFilesCount} code files saved`, type: 'success' });
       elements.downloadCloseBtn.classList.remove('hidden');
       elements.downloadOpenFolderBtn.classList.remove('hidden');
     } else {
       addLog(`Download failed: ${result.error}`, 'error');
-      
-      // Log debug info if available
-      if (result.debugInfo) {
-        addLog(`Debug stdout: ${result.debugInfo.stdout}`, 'error');
-        addLog(`Debug stderr: ${result.debugInfo.stderr}`, 'error');
-      }
-
       showDownloadError(result.error);
-      showToast({
-        title: 'Download failed',
-        message: result.error,
-        type: 'error'
-      });
+      showToast({ title: 'Download failed', message: result.error, type: 'error' });
       elements.downloadCloseBtn.classList.remove('hidden');
     }
   } catch (error) {
     addLog(`Download error: ${error.message}`, 'error');
     showDownloadError(error.message);
-    showToast({
-      title: 'Error',
-      message: error.message,
-      type: 'error'
-    });
+    showToast({ title: 'Error', message: error.message, type: 'error' });
     elements.downloadCloseBtn.classList.remove('hidden');
   }
 }
@@ -652,9 +885,6 @@ async function handleDownload(projectId, projectName) {
 // AUTHENTICATION
 // ============================================================================
 
-/**
- * Handle login
- */
 async function handleLogin() {
   const loginBtn = document.getElementById('loginBtn');
   if (loginBtn) {
@@ -667,91 +897,98 @@ async function handleLogin() {
 
   updateStatusBadge('checking', 'Logging in...');
   addLog('Starting login process...');
-  addLog('A browser window should open for Google authentication');
 
   try {
     const result = await window.claspui.login();
 
-    // Log detailed result info
-    addLog(`Login result: success=${result.success}, alreadyLoggedIn=${result.alreadyLoggedIn || false}`);
-    if (result.email) addLog(`Email: ${result.email}`);
-    if (result.authUrl) addLog(`Auth URL provided: ${result.authUrl ? 'yes' : 'no'}`);
-    if (result.stdout) addLog(`stdout: ${result.stdout.substring(0, 200)}...`);
-    if (result.stderr) addLog(`stderr: ${result.stderr.substring(0, 200)}...`);
-
     if (result.success) {
       state.isLoggedIn = true;
       state.userEmail = result.email || 'Authenticated';
-      
-      if (result.alreadyLoggedIn) {
-        addLog(`Already logged in as: ${result.email}`, 'success');
-        showToast({
-          title: 'Already logged in',
-          message: `Logged in as ${result.email}`,
-          type: 'success'
-        });
-      } else {
-        addLog(`Login successful: ${result.email}`, 'success');
-        showToast({
-          title: 'Login successful',
-          message: `Logged in as ${result.email}`,
-          type: 'success'
-        });
-      }
-      
+      addLog(`Login successful: ${result.email}`, 'success');
+      showToast({ title: 'Login successful', message: `Logged in as ${result.email}`, type: 'success' });
       showDashboard();
       loadProjects();
     } else {
       addLog(`Login failed: ${result.error || result.message}`, 'error');
-      
-      // Show more helpful message
-      let message = result.error || result.message;
-      if (result.authUrl) {
-        message = 'Please complete authentication in your browser, then click Login again';
-      }
-      
-      showToast({
-        title: 'Login not completed',
-        message: message,
-        type: 'warning',
-        duration: 6000
-      });
-      
+      showToast({ title: 'Login not completed', message: result.message || 'Please try again', type: 'warning', duration: 6000 });
       updateStatusBadge('disconnected', 'Not connected');
       renderInitActions();
     }
   } catch (error) {
     addLog(`Login error: ${error.message}`, 'error');
-    showToast({
-      title: 'Error',
-      message: error.message,
-      type: 'error'
-    });
+    showToast({ title: 'Error', message: error.message, type: 'error' });
     updateStatusBadge('disconnected', 'Error');
     renderInitActions();
   }
 }
 
 /**
- * Handle logout
+ * Handle logout with confirmation
  */
 async function handleLogout() {
-  addLog('Logging out...');
+  showConfirmModal(
+    'Confirm Logout',
+    'Are you sure you want to logout? You will need to authenticate again to access your projects.',
+    async () => {
+      addLog('Logging out...');
 
+      try {
+        await window.claspui.logout();
+        state.isLoggedIn = false;
+        state.userEmail = null;
+        state.projects = [];
+        addLog('Logged out successfully', 'success');
+        showToast({ title: 'Logged out', type: 'success' });
+        updateStatusBadge('disconnected', 'Disconnected');
+        showInitScreen();
+      } catch (error) {
+        addLog(`Logout error: ${error.message}`, 'error');
+        showToast({ title: 'Error', message: error.message, type: 'error' });
+      }
+    },
+    'Logout',
+    'Cancel',
+    true // isDangerous - makes the button red
+  );
+}
+
+// ============================================================================
+// SETTINGS
+// ============================================================================
+
+async function handleSelectDefaultDir() {
+  const result = await window.claspui.selectDirectory();
+  if (result.success) {
+    elements.defaultDirInput.value = result.path;
+  }
+}
+
+async function handleSaveDefaultDir() {
+  const newDir = elements.defaultDirInput.value.trim();
+  
+  if (!newDir) {
+    showToast({ title: 'Invalid directory', message: 'Please enter a directory path', type: 'warning' });
+    return;
+  }
+  
   try {
-    await window.claspui.logout();
-    state.isLoggedIn = false;
-    state.userEmail = null;
-    state.projects = [];
-    addLog('Logged out successfully', 'success');
-    showToast({
-      title: 'Logged out',
-      type: 'success'
-    });
-    updateStatusBadge('disconnected', 'Disconnected');
-    showInitScreen();
+    const result = await window.claspui.setDefaultDir(newDir);
+    
+    if (result.success) {
+      state.defaultDir = result.path;
+      state.backupDir = result.path;
+      
+      // Sync to other inputs
+      if (elements.backupDirInput) elements.backupDirInput.value = result.path;
+      if (elements.manualBackupDir) elements.manualBackupDir.value = result.path;
+      
+      addLog(`Default directory saved: ${result.path}`, 'success');
+      showToast({ title: 'Settings saved', message: 'Default directory updated', type: 'success' });
+    } else {
+      showToast({ title: 'Error', message: result.error, type: 'error' });
+    }
   } catch (error) {
-    addLog(`Logout error: ${error.message}`, 'error');
+    showToast({ title: 'Error', message: error.message, type: 'error' });
   }
 }
 
@@ -759,9 +996,6 @@ async function handleLogout() {
 // SYSTEM STATUS
 // ============================================================================
 
-/**
- * Check system status (clasp installation, login status)
- */
 async function checkSystemStatus() {
   updateStatusBadge('checking', 'Checking...');
   addLog('Checking system status...');
@@ -774,9 +1008,12 @@ async function checkSystemStatus() {
     state.isLoggedIn = status.login.loggedIn;
     state.userEmail = status.login.email;
     state.backupDir = status.backupDir;
+    state.defaultDir = status.backupDir;
 
-    elements.backupDirInput.value = state.backupDir;
-    elements.manualBackupDir.value = state.backupDir;
+    // Update all directory inputs
+    if (elements.backupDirInput) elements.backupDirInput.value = state.backupDir;
+    if (elements.manualBackupDir) elements.manualBackupDir.value = state.backupDir;
+    if (elements.defaultDirInput) elements.defaultDirInput.value = state.backupDir;
 
     addLog(`clasp: ${state.claspInstalled ? `v${state.claspVersion}` : 'not found'}`);
     addLog(`Login: ${state.isLoggedIn ? state.userEmail : 'not logged in'}`);
@@ -799,15 +1036,12 @@ async function checkSystemStatus() {
   }
 }
 
-/**
- * Load app info
- */
 async function loadAppInfo() {
   try {
     const info = await window.claspui.getAppInfo();
-    elements.appVersion.textContent = info.version;
-    elements.appPlatform.textContent = `${info.platform} (${info.arch})`;
-    elements.appElectron.textContent = info.electronVersion;
+    if (elements.appVersion) elements.appVersion.textContent = info.version;
+    if (elements.appPlatform) elements.appPlatform.textContent = `${info.platform} (${info.arch})`;
+    if (elements.appElectron) elements.appElectron.textContent = info.electronVersion;
   } catch (error) {
     console.error('Failed to load app info:', error);
   }
@@ -817,124 +1051,220 @@ async function loadAppInfo() {
 // EVENT LISTENERS
 // ============================================================================
 
-/**
- * Escape HTML to prevent XSS
- * @param {string} text - Text to escape
- * @returns {string} - Escaped text
- */
-function escapeHtml(text) {
-  const div = document.createElement('div');
-  div.textContent = text;
-  return div.innerHTML;
-}
-
-/**
- * Initialize event listeners
- */
 function initEventListeners() {
   // Navigation
   elements.navItems.forEach(item => {
     item.addEventListener('click', () => switchView(item.dataset.view));
   });
 
-  // Logout
-  elements.logoutBtn.addEventListener('click', handleLogout);
+  // Logout - with confirmation
+  if (elements.logoutBtn) {
+    elements.logoutBtn.addEventListener('click', handleLogout);
+  }
 
   // Search
-  elements.searchInput.addEventListener('input', filterProjects);
+  if (elements.searchInput) {
+    elements.searchInput.addEventListener('input', filterProjects);
+  }
 
   // Refresh
-  elements.refreshBtn.addEventListener('click', loadProjects);
+  if (elements.refreshBtn) {
+    elements.refreshBtn.addEventListener('click', loadProjects);
+  }
 
   // Select directory (Projects view)
-  elements.selectDirBtn.addEventListener('click', async () => {
-    const result = await window.claspui.selectDirectory();
-    if (result.success) {
-      state.backupDir = result.path;
-      elements.backupDirInput.value = result.path;
-      elements.manualBackupDir.value = result.path;
-      addLog(`Backup directory set: ${result.path}`, 'success');
-    }
-  });
+  if (elements.selectDirBtn) {
+    elements.selectDirBtn.addEventListener('click', async () => {
+      const result = await window.claspui.selectDirectory();
+      if (result.success) {
+        state.backupDir = result.path;
+        elements.backupDirInput.value = result.path;
+        if (elements.manualBackupDir) elements.manualBackupDir.value = result.path;
+        addLog(`Backup directory set: ${result.path}`, 'success');
+      }
+    });
+  }
 
   // Select directory (Manual view)
-  elements.manualSelectDirBtn.addEventListener('click', async () => {
-    const result = await window.claspui.selectDirectory();
-    if (result.success) {
-      state.backupDir = result.path;
-      elements.backupDirInput.value = result.path;
-      elements.manualBackupDir.value = result.path;
-      addLog(`Backup directory set: ${result.path}`, 'success');
-    }
-  });
+  if (elements.manualSelectDirBtn) {
+    elements.manualSelectDirBtn.addEventListener('click', async () => {
+      const result = await window.claspui.selectDirectory();
+      if (result.success) {
+        state.backupDir = result.path;
+        if (elements.backupDirInput) elements.backupDirInput.value = result.path;
+        elements.manualBackupDir.value = result.path;
+        addLog(`Backup directory set: ${result.path}`, 'success');
+      }
+    });
+  }
 
-  // Manual Add - Validate
-  elements.validateBtn.addEventListener('click', validateManualInput);
+  // Manual Add - Auto-validate on input (with debounce)
+  if (elements.manualInput) {
+    elements.manualInput.addEventListener('input', handleManualInputChange);
+    elements.manualInput.addEventListener('paste', () => {
+      // Trigger validation slightly after paste completes
+      setTimeout(() => handleManualInputChange(), 50);
+    });
+  }
+
+  // Manual Add - Validate button (backup)
+  if (elements.validateBtn) {
+    elements.validateBtn.addEventListener('click', () => validateManualInput(false));
+  }
 
   // Manual Add - Download
-  elements.manualDownloadBtn.addEventListener('click', handleManualDownload);
-
-  // Manual Add - Input changes (reset validation)
-  elements.manualInput.addEventListener('input', () => {
-    state.manualScriptId = null;
-    state.manualValidated = false;
-    elements.manualDownloadBtn.disabled = true;
-    elements.validationResult.classList.add('hidden');
-  });
+  if (elements.manualDownloadBtn) {
+    elements.manualDownloadBtn.addEventListener('click', handleManualDownload);
+  }
 
   // Manual Add - Enter key to validate
-  elements.manualInput.addEventListener('keypress', (e) => {
-    if (e.key === 'Enter') {
-      validateManualInput();
-    }
-  });
+  if (elements.manualInput) {
+    elements.manualInput.addEventListener('keypress', (e) => {
+      if (e.key === 'Enter' && !state.validationPending) {
+        validateManualInput(false);
+      }
+    });
+  }
+
+  // Push - Select folder
+  if (elements.pushSelectFolderBtn) {
+    elements.pushSelectFolderBtn.addEventListener('click', handleSelectFolderForPush);
+  }
+
+  // Push - Push button
+  if (elements.pushBtn) {
+    elements.pushBtn.addEventListener('click', handlePush);
+  }
+
+  // Settings - Default directory
+  if (elements.defaultDirSelectBtn) {
+    elements.defaultDirSelectBtn.addEventListener('click', handleSelectDefaultDir);
+  }
+  if (elements.defaultDirSaveBtn) {
+    elements.defaultDirSaveBtn.addEventListener('click', handleSaveDefaultDir);
+  }
 
   // Projects list delegation
-  elements.projectsList.addEventListener('click', (e) => {
-    const btn = e.target.closest('button[data-action]');
-    if (!btn) return;
+  if (elements.projectsList) {
+    elements.projectsList.addEventListener('click', (e) => {
+      const btn = e.target.closest('button[data-action]');
+      if (!btn) return;
 
-    const action = btn.dataset.action;
+      const action = btn.dataset.action;
 
-    if (action === 'open') {
-      window.claspui.openExternal(btn.dataset.url);
-    } else if (action === 'download') {
-      handleDownload(btn.dataset.id, btn.dataset.name);
-    }
-  });
+      if (action === 'open') {
+        window.claspui.openExternal(btn.dataset.url);
+      } else if (action === 'download') {
+        handleDownload(btn.dataset.id, btn.dataset.name);
+      }
+    });
+  }
 
   // Download modal
-  elements.downloadCloseBtn.addEventListener('click', hideDownloadModal);
-  elements.downloadOpenFolderBtn.addEventListener('click', () => {
-    if (currentDownloadDir) {
-      window.claspui.openFolder(currentDownloadDir);
-    }
-    hideDownloadModal();
-  });
-  elements.downloadModal.querySelector('.modal-backdrop').addEventListener('click', () => {
-    if (!elements.downloadCloseBtn.classList.contains('hidden')) {
+  if (elements.downloadCloseBtn) {
+    elements.downloadCloseBtn.addEventListener('click', hideDownloadModal);
+  }
+  if (elements.downloadOpenFolderBtn) {
+    elements.downloadOpenFolderBtn.addEventListener('click', () => {
+      if (currentDownloadDir) {
+        window.claspui.openFolder(currentDownloadDir);
+      }
       hideDownloadModal();
-    }
-  });
+    });
+  }
+  if (elements.downloadModal) {
+    elements.downloadModal.querySelector('.modal-backdrop')?.addEventListener('click', () => {
+      if (!elements.downloadCloseBtn.classList.contains('hidden')) {
+        hideDownloadModal();
+      }
+    });
+  }
 
   // Debug toggle
-  elements.debugToggle.addEventListener('change', (e) => {
-    state.debugEnabled = e.target.checked;
-    elements.debugSection.classList.toggle('visible', state.debugEnabled);
-
-    if (state.debugEnabled) {
-      elements.debugLogs.querySelector('pre').textContent = state.debugLogs.join('\n') || 'No logs yet...';
-    }
-  });
+  if (elements.debugToggle) {
+    elements.debugToggle.addEventListener('change', (e) => {
+      state.debugEnabled = e.target.checked;
+      if (elements.debugSection) {
+        elements.debugSection.classList.toggle('visible', state.debugEnabled);
+      }
+      if (state.debugEnabled && elements.debugLogs) {
+        const pre = elements.debugLogs.querySelector('pre');
+        if (pre) pre.textContent = state.debugLogs.join('\n') || 'No logs yet...';
+      }
+    });
+  }
 
   // Clear logs
-  elements.clearLogsBtn.addEventListener('click', () => {
-    state.debugLogs = [];
-    elements.debugLogs.querySelector('pre').textContent = 'Logs cleared.';
-  });
+  if (elements.clearLogsBtn) {
+    elements.clearLogsBtn.addEventListener('click', () => {
+      state.debugLogs = [];
+      if (elements.debugLogs) {
+        const pre = elements.debugLogs.querySelector('pre');
+        if (pre) pre.textContent = 'Logs cleared.';
+      }
+    });
+  }
 
   // Download progress listener
   window.claspui.onDownloadProgress(updateDownloadProgress);
+  
+  // Push progress listener
+  window.claspui.onPushProgress((data) => {
+    console.log('Push progress:', data);
+  });
+}
+
+async function handleAutoInstall() {
+  const button = document.getElementById('autoInstallBtn');
+  const originalHTML = button.innerHTML;
+  
+  try {
+    button.disabled = true;
+    button.innerHTML = `
+      <svg class="animate-spin" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
+      </svg>
+      <span>Installing clasp...</span>
+    `;
+
+    showToast({ title: 'Installing clasp', message: 'This may take a minute...', type: 'info', duration: 5000 });
+
+    const result = await window.claspui.installClasp();
+
+    if (result.success) {
+      showToast({ title: 'Success', message: result.message, type: 'success', duration: 5000 });
+      setTimeout(() => checkSystemStatus(), 1000);
+    } else {
+      if (result.requiresSudo) {
+        showModal(
+          'Administrator Privileges Required',
+          `
+            <p style="margin-bottom: var(--space-md);">
+              Installing clasp globally requires administrator privileges.
+            </p>
+            <div style="background: var(--bg-tertiary); padding: var(--space-md); border-radius: var(--radius-md); margin-bottom: var(--space-md); font-family: monospace; font-size: var(--text-sm);">
+              ${result.suggestion}
+            </div>
+            <p style="color: var(--text-tertiary); font-size: var(--text-sm);">
+              After running this command, click "Check Again" below.
+            </p>
+          `,
+          [
+            { text: 'Copy Command', action: () => navigator.clipboard.writeText('sudo npm install -g @google/clasp'), primary: true },
+            { text: 'Check Again', action: () => checkSystemStatus() }
+          ]
+        );
+      } else {
+        showToast({ title: 'Installation failed', message: result.error, type: 'error', duration: 8000 });
+      }
+      button.disabled = false;
+      button.innerHTML = originalHTML;
+    }
+  } catch (error) {
+    showToast({ title: 'Error', message: 'Installation failed. Please try manual installation.', type: 'error' });
+    button.disabled = false;
+    button.innerHTML = originalHTML;
+  }
 }
 
 // ============================================================================
@@ -946,3 +1276,6 @@ document.addEventListener('DOMContentLoaded', () => {
   loadAppInfo();
   checkSystemStatus();
 });
+
+// Make checkSystemStatus available globally for retry button
+window.checkSystemStatus = checkSystemStatus;
