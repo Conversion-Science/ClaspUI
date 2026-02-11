@@ -73,6 +73,9 @@
   /* Layout */
   --sidebar-width: 220px;
   --title-bar-height: 42px;
+  
+  /* Uniform page header size */
+  --page-header-size: var(--text-xl);
 }
 
 /* ============================================================================
@@ -394,10 +397,11 @@ body {
   color: var(--error);
 }
 
-/* Main View */
+/* Main View - FIXED: Scroll moved to main-view level */
 .main-view {
   flex: 1;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
   display: flex;
   flex-direction: column;
 }
@@ -406,7 +410,7 @@ body {
   flex: 1;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  min-height: 0;
 }
 
 .view:not(.active) {
@@ -424,6 +428,7 @@ body {
   padding: var(--space-md) var(--space-lg);
   border-bottom: 1px solid var(--border-muted);
   background: var(--bg-secondary);
+  flex-shrink: 0;
 }
 
 .toolbar-left {
@@ -432,8 +437,9 @@ body {
   gap: var(--space-md);
 }
 
+/* FIXED: Uniform heading size for toolbar */
 .toolbar h2 {
-  font-size: var(--text-lg);
+  font-size: var(--page-header-size);
   font-weight: 600;
 }
 
@@ -494,6 +500,7 @@ body {
   padding: var(--space-md) var(--space-lg);
   background: var(--bg-primary);
   border-bottom: 1px solid var(--border-muted);
+  flex-shrink: 0;
 }
 
 .setting-row {
@@ -532,8 +539,8 @@ body {
 
 .projects-container {
   flex: 1;
-  overflow-y: auto;
   padding: var(--space-lg);
+  /* REMOVED: overflow-y: auto - now handled at main-view level */
 }
 
 .loading-state,
@@ -542,7 +549,7 @@ body {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  height: 100%;
+  min-height: 300px;
   color: var(--text-secondary);
   gap: var(--space-md);
 }
@@ -566,7 +573,12 @@ body {
 }
 
 @keyframes spin {
+  from { transform: rotate(0deg); }
   to { transform: rotate(360deg); }
+}
+
+.animate-spin {
+  animation: spin 1s linear infinite;
 }
 
 /* ============================================================================
@@ -596,16 +608,13 @@ body {
 }
 
 .project-info {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-xs);
   min-width: 0;
   flex: 1;
 }
 
 .project-name {
   font-weight: 500;
-  color: var(--text-primary);
+  margin-bottom: var(--space-xs);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -628,22 +637,22 @@ body {
 }
 
 /* ============================================================================
-   Manual Add View
+   Manual Add View - FIXED: Consistent header and scroll
    ============================================================================ */
 
 .manual-container {
   padding: var(--space-lg);
   max-width: 700px;
-  overflow-y: auto;
-  height: 100%;
+  /* REMOVED: overflow-y: auto and height: 100% - scroll at main-view level */
 }
 
 .manual-header {
   margin-bottom: var(--space-xl);
 }
 
+/* FIXED: Uniform heading size */
 .manual-header h2 {
-  font-size: var(--text-xl);
+  font-size: var(--page-header-size);
   font-weight: 600;
   margin-bottom: var(--space-sm);
 }
@@ -734,6 +743,11 @@ body {
   color: var(--error);
 }
 
+.validation-result.pending {
+  background: rgba(68, 147, 248, 0.1);
+  color: var(--accent-primary);
+}
+
 .validation-icon {
   width: 20px;
   height: 20px;
@@ -743,15 +757,6 @@ body {
   justify-content: center;
   flex-shrink: 0;
 }
-
-.validation-result.success .validation-icon::after {
-  content: '✓';
-}
-
-.validation-result.error .validation-icon::after {
-  content: '✗';
-}
-
 .form-actions {
   display: flex;
   gap: var(--space-sm);
@@ -806,18 +811,18 @@ body {
 }
 
 /* ============================================================================
-   Settings View
+   Settings View - FIXED: Consistent header and scroll
    ============================================================================ */
 
 .settings-container {
   padding: var(--space-lg);
   max-width: 600px;
-  overflow-y: auto;
-  height: 100%;
+  /* REMOVED: overflow-y: auto and height: 100% - scroll at main-view level */
 }
 
+/* FIXED: Uniform heading size */
 .settings-container h2 {
-  font-size: var(--text-xl);
+  font-size: var(--page-header-size);
   font-weight: 600;
   margin-bottom: var(--space-lg);
 }
@@ -907,23 +912,22 @@ body {
   background: #fff;
 }
 
-/* About Info */
+/* About Section */
 .about-info {
   background: var(--bg-secondary);
   border: 1px solid var(--border-muted);
   border-radius: var(--radius-md);
-  overflow: hidden;
 }
 
 .about-row {
   display: flex;
   justify-content: space-between;
-  padding: var(--space-sm) var(--space-md);
-  font-size: var(--text-sm);
+  padding: var(--space-md);
+  border-bottom: 1px solid var(--border-muted);
 }
 
-.about-row:not(:last-child) {
-  border-bottom: 1px solid var(--border-muted);
+.about-row:last-child {
+  border-bottom: none;
 }
 
 .about-row span:first-child {
@@ -932,10 +936,10 @@ body {
 
 .about-row span:last-child {
   font-family: var(--font-mono);
-  color: var(--text-primary);
+  font-size: var(--text-sm);
 }
 
-/* Debug Logs */
+/* Debug Section */
 .debug-section {
   display: none;
 }
@@ -945,7 +949,7 @@ body {
 }
 
 .debug-logs {
-  background: var(--bg-primary);
+  background: var(--bg-tertiary);
   border: 1px solid var(--border-muted);
   border-radius: var(--radius-md);
   padding: var(--space-md);
@@ -959,7 +963,7 @@ body {
   font-size: var(--text-xs);
   color: var(--text-secondary);
   white-space: pre-wrap;
-  word-break: break-all;
+  word-wrap: break-word;
 }
 
 /* ============================================================================
@@ -972,11 +976,11 @@ body {
   justify-content: center;
   gap: var(--space-sm);
   padding: var(--space-sm) var(--space-md);
+  border: none;
+  border-radius: var(--radius-md);
   font-family: inherit;
   font-size: var(--text-sm);
   font-weight: 500;
-  border-radius: var(--radius-md);
-  border: none;
   cursor: pointer;
   transition: all var(--transition-fast);
   white-space: nowrap;
@@ -1004,27 +1008,27 @@ body {
 
 .btn-secondary:hover:not(:disabled) {
   background: var(--bg-hover);
-  border-color: var(--text-tertiary);
+  border-color: var(--border-default);
 }
 
-.btn-success {
-  background: var(--success);
+.btn-danger {
+  background: var(--error);
   color: #fff;
 }
 
-.btn-success:hover:not(:disabled) {
-  filter: brightness(1.1);
-}
-
-.btn-icon {
-  width: 32px;
-  height: 32px;
-  padding: 0;
+.btn-danger:hover:not(:disabled) {
+  background: #e5443c;
 }
 
 .btn-lg {
   padding: var(--space-md) var(--space-lg);
   font-size: var(--text-base);
+}
+
+.btn-icon {
+  padding: var(--space-sm);
+  width: 36px;
+  height: 36px;
 }
 
 /* ============================================================================
@@ -1034,16 +1038,16 @@ body {
 .modal {
   position: fixed;
   inset: 0;
-  z-index: 1000;
   display: flex;
   align-items: center;
   justify-content: center;
+  z-index: 1000;
 }
 
 .modal-backdrop {
   position: absolute;
   inset: 0;
-  background: rgba(0, 0, 0, 0.6);
+  background: rgba(0, 0, 0, 0.7);
   backdrop-filter: blur(4px);
 }
 
@@ -1052,9 +1056,11 @@ body {
   background: var(--bg-secondary);
   border: 1px solid var(--border-muted);
   border-radius: var(--radius-xl);
-  width: 90%;
-  max-width: 420px;
   box-shadow: var(--shadow-lg);
+  min-width: 400px;
+  max-width: 90vw;
+  max-height: 90vh;
+  overflow: auto;
   animation: modalIn 0.2s ease;
 }
 
@@ -1299,4 +1305,200 @@ body {
 
 ::selection {
   background: rgba(68, 147, 248, 0.3);
+}
+
+/* ============================================================================
+   Push View - FIXED: Consistent header and scroll
+   ============================================================================ */
+
+.push-container {
+  padding: var(--space-lg);
+  max-width: 640px;
+  /* REMOVED: overflow-y: auto and height: 100% - scroll at main-view level */
+}
+
+.push-header {
+  margin-bottom: var(--space-xl);
+}
+
+/* FIXED: Uniform heading size */
+.push-header h2 {
+  font-size: var(--page-header-size);
+  font-weight: 600;
+  margin-bottom: var(--space-sm);
+}
+
+.push-description {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.push-description code {
+  background: var(--bg-tertiary);
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.push-form {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-lg);
+  padding: var(--space-lg);
+  margin-bottom: var(--space-xl);
+}
+
+.script-id-display {
+  background: var(--bg-tertiary);
+  padding: var(--space-md);
+  border-radius: var(--radius-md);
+  overflow-x: auto;
+}
+
+.script-id-display code {
+  font-family: var(--font-mono);
+  font-size: var(--text-sm);
+  color: var(--accent-primary);
+  word-break: break-all;
+}
+
+.push-result {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  padding: var(--space-md);
+  border-radius: var(--radius-md);
+  margin-bottom: var(--space-lg);
+  font-size: var(--text-sm);
+}
+
+.push-result.success {
+  background: var(--success-bg);
+  color: var(--success);
+}
+
+.push-result.error {
+  background: var(--error-bg);
+  color: var(--error);
+}
+
+.push-result.pending {
+  background: rgba(68, 147, 248, 0.1);
+  color: var(--accent-primary);
+}
+
+.push-tips {
+  background: var(--bg-secondary);
+  border: 1px solid var(--border-muted);
+  border-radius: var(--radius-lg);
+  padding: var(--space-lg);
+}
+
+.push-tips h3 {
+  font-size: var(--text-sm);
+  font-weight: 600;
+  color: var(--text-primary);
+  margin-bottom: var(--space-md);
+}
+
+.push-tips ol {
+  padding-left: var(--space-lg);
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  margin-bottom: var(--space-lg);
+}
+
+.push-tips li {
+  margin-bottom: var(--space-sm);
+}
+
+.push-tips code {
+  background: var(--bg-tertiary);
+  padding: 2px 6px;
+  border-radius: var(--radius-sm);
+  font-family: var(--font-mono);
+  font-size: var(--text-xs);
+}
+
+.warning-box {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  padding: var(--space-md);
+  background: var(--warning-bg);
+  border-radius: var(--radius-md);
+  color: var(--warning);
+  font-size: var(--text-sm);
+}
+
+.warning-box svg {
+  flex-shrink: 0;
+  margin-top: 2px;
+}
+
+/* ============================================================================
+   Settings Enhancements
+   ============================================================================ */
+
+.settings-description {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+  margin-bottom: var(--space-md);
+}
+
+.directory-selector.full-width {
+  width: 100%;
+}
+
+.directory-selector.full-width input {
+  flex: 1;
+}
+
+/* ============================================================================
+   Form Group Enhancements
+   ============================================================================ */
+
+#pushScriptIdGroup {
+  margin-top: var(--space-md);
+}
+
+/* ============================================================================
+   Confirmation Modal
+   ============================================================================ */
+
+.confirm-modal {
+  text-align: center;
+}
+
+.confirm-modal .modal-body {
+  padding: var(--space-xl) var(--space-lg);
+}
+
+.confirm-modal .confirm-icon {
+  width: 56px;
+  height: 56px;
+  margin: 0 auto var(--space-lg);
+  background: var(--warning-bg);
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--warning);
+}
+
+.confirm-modal .confirm-title {
+  font-size: var(--text-lg);
+  font-weight: 600;
+  margin-bottom: var(--space-sm);
+}
+
+.confirm-modal .confirm-message {
+  color: var(--text-secondary);
+  font-size: var(--text-sm);
+}
+
+.confirm-modal .modal-footer {
+  justify-content: center;
+  gap: var(--space-md);
 }
