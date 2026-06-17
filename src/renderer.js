@@ -76,6 +76,7 @@ const elements = {
   pushResult: document.getElementById('pushResult'),
   // IDE elements
   ideOpenProjectBtn: document.getElementById('ideOpenProjectBtn'),
+  ideOpenByIdBtn: document.getElementById('ideOpenByIdBtn'),
   ideProjectLabel: document.getElementById('ideProjectLabel'),
   ideProjectName: document.getElementById('ideProjectName'),
   ideFileTree: document.getElementById('ideFileTree'),
@@ -1111,6 +1112,14 @@ function initMonaco() {
       fontFamily: "'JetBrains Mono', monospace",
       readOnly: true
     });
+
+    // Monaco measures glyph widths at creation time. 'JetBrains Mono' loads
+    // asynchronously via the Google Fonts <link>, so if it swaps in after that
+    // measurement, the cached widths go stale and the cursor drifts from the
+    // text it's actually next to. Re-measuring once the font is ready fixes it.
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(() => monaco.editor.remeasureFonts());
+    }
   });
 }
 
@@ -1137,6 +1146,7 @@ function ideAttachAutoSave(model, filePath) {
       } else {
         ideSetSaveStatus('error', 'Error saving');
         showToast({ title: 'Failed to save file', message: result.error, type: 'error' });
+        addLog(`IDE save error (${filePath}): ${result.error}`, 'error');
       }
     }, 1000);
   });
@@ -1159,6 +1169,7 @@ async function ideOpenFile(filePath, fileName) {
   const result = await window.claspui.readFile(filePath);
   if (!result.success) {
     showToast({ title: 'Error reading file', message: result.error, type: 'error' });
+    addLog(`IDE read error (${filePath}): ${result.error}`, 'error');
     return;
   }
 
@@ -1179,6 +1190,7 @@ async function ideLoadDirectory(dirPath, container) {
 
   if (!result.success) {
     container.innerHTML = `<p class="ide-file-tree-empty">Error: ${result.error}</p>`;
+    addLog(`IDE directory read error (${dirPath}): ${result.error}`, 'error');
     return;
   }
 
@@ -1229,14 +1241,7 @@ async function ideLoadDirectory(dirPath, container) {
   });
 }
 
-async function handleIdeOpenProject() {
-  const result = await window.claspui.ideSelectFolder();
-  if (result.canceled) return;
-  if (!result.success) {
-    showToast({ title: 'Could not open project', message: result.error, type: 'error' });
-    return;
-  }
-
+async function ideOpenFolderInEditor(folderPath) {
   ideDisposeModels();
   if (ideEditor) {
     ideEditor.setValue('// Select a file from the Explorer to begin editing.');
@@ -1245,12 +1250,89 @@ async function handleIdeOpenProject() {
   elements.ideCurrentFileName.textContent = 'No file selected';
   ideSetSaveStatus('', '');
 
-  const folderName = result.path.split(/[\\/]/).pop();
+  const folderName = folderPath.split(/[\\/]/).pop();
   elements.ideProjectLabel.textContent = folderName;
-  elements.ideProjectName.textContent = result.path;
+  elements.ideProjectName.textContent = folderPath;
 
-  await ideLoadDirectory(result.path, elements.ideFileTree);
-  addLog(`IDE project opened: ${result.path}`, 'success');
+  await ideLoadDirectory(folderPath, elements.ideFileTree);
+  addLog(`IDE project opened: ${folderPath}`, 'success');
+}
+
+async function handleIdeOpenProject() {
+  const result = await window.claspui.ideSelectFolder();
+  if (result.canceled) return;
+  if (!result.success) {
+    showToast({ title: 'Could not open project', message: result.error, type: 'error' });
+    addLog(`IDE open project error: ${result.error}`, 'error');
+    return;
+  }
+
+  await ideOpenFolderInEditor(result.path);
+}
+
+function handleIdeOpenById() {
+  showModal('Open by Script ID', `
+    <div class="form-group">
+      <label>Apps Script ID or editor URL</label>
+      <input type="text" id="ideScriptIdInput" placeholder="Paste Script ID or script editor URL" />
+    </div>
+    <p class="form-hint">The project will be pulled into your default backup directory and opened in the editor.</p>
+  `, [
+    { text: 'Cancel' },
+    {
+      text: 'Pull & Open',
+      primary: true,
+      keepOpen: true,
+      action: () => {
+        const input = document.getElementById('ideScriptIdInput')?.value.trim();
+        if (!input) {
+          showToast({ title: 'Script ID required', message: 'Enter a Script ID or editor URL', type: 'warning' });
+          addLog('IDE open by Script ID: no input provided', 'warning');
+          return;
+        }
+        hideModal('customModal');
+        pullAndOpenInIde(input);
+      }
+    }
+  ]);
+
+  // showModal doesn't support autofocus declaratively, so do it post-render
+  setTimeout(() => document.getElementById('ideScriptIdInput')?.focus(), 0);
+}
+
+async function pullAndOpenInIde(input) {
+  if (!state.backupDir && !state.defaultDir) {
+    showToast({ title: 'No default directory set', message: 'Set a default backup directory in Settings first', type: 'warning' });
+    addLog('IDE open by Script ID: no default backup directory set', 'warning');
+    return;
+  }
+
+  const validation = await window.claspui.validateScriptId(input);
+  if (!validation.success) {
+    showToast({ title: 'Invalid Script ID', message: validation.error || 'Could not validate this Script ID', type: 'error' });
+    addLog(`IDE open by Script ID: invalid Script ID (${input}): ${validation.error || 'validation failed'}`, 'error');
+    return;
+  }
+
+  const scriptId = validation.scriptId;
+  let projectName = `Project_${scriptId.slice(0, 8)}`;
+  const nameResult = await window.claspui.getProjectName(scriptId);
+  if (nameResult.success && nameResult.name) {
+    projectName = nameResult.name;
+  }
+
+  await handleDownload(scriptId, projectName);
+
+  if (!currentDownloadDir) return;
+
+  const registerResult = await window.claspui.ideOpenPath(currentDownloadDir);
+  if (!registerResult.success) {
+    showToast({ title: 'Could not open in editor', message: registerResult.error, type: 'error' });
+    addLog(`IDE open by Script ID: could not register folder (${currentDownloadDir}): ${registerResult.error}`, 'error');
+    return;
+  }
+
+  await ideOpenFolderInEditor(registerResult.path);
 }
 
 // ============================================================================
@@ -1343,6 +1425,10 @@ function initEventListeners() {
   }
 
   // IDE - Open Project
+  if (elements.ideOpenByIdBtn) {
+    elements.ideOpenByIdBtn.addEventListener('click', handleIdeOpenById);
+  }
+
   if (elements.ideOpenProjectBtn) {
     elements.ideOpenProjectBtn.addEventListener('click', handleIdeOpenProject);
   }

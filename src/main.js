@@ -1137,10 +1137,10 @@ ipcMain.handle('app:getInfo', () => {
 // IPC HANDLERS - IDE / FILE SYSTEM
 // ============================================================================
 
-// Folders the renderer is allowed to read/write within, populated only via
-// ide:selectFolder. Prevents the Monaco-backed IDE from being used to read or
-// write arbitrary paths on disk (path traversal) since fs access is otherwise
-// fully attacker/typo-controlled from the renderer.
+// Folders the renderer is allowed to read/write within, populated via
+// ide:selectFolder or ide:openPath. Prevents the Monaco-backed IDE from being
+// used to read or write arbitrary paths on disk (path traversal) since fs
+// access is otherwise fully attacker/typo-controlled from the renderer.
 const ideProjectRoots = new Set();
 
 function resolveIdePath(targetPath) {
@@ -1158,13 +1158,24 @@ ipcMain.handle('ide:selectFolder', async () => {
   if (result.canceled || result.filePaths.length === 0) return { success: false, canceled: true };
 
   const folderPath = path.resolve(result.filePaths[0]);
-  const claspJsonPath = path.join(folderPath, '.clasp.json');
-  if (!fs.existsSync(claspJsonPath)) {
-    return { success: false, error: 'No .clasp.json found in this folder. Please select a valid clasp project folder.' };
-  }
-
   ideProjectRoots.add(folderPath);
   return { success: true, path: folderPath };
+});
+
+// Registers a folder reached via some other flow (e.g. a project just pulled
+// by Script ID) as a valid IDE root, without going through the folder-picker
+// dialog above.
+ipcMain.handle('ide:openPath', async (event, folderPath) => {
+  try {
+    const resolved = path.resolve(folderPath);
+    if (!fs.existsSync(resolved) || !fs.statSync(resolved).isDirectory()) {
+      return { success: false, error: 'Folder not found' };
+    }
+    ideProjectRoots.add(resolved);
+    return { success: true, path: resolved };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
 });
 
 ipcMain.handle('fs:readDir', async (event, dirPath) => {

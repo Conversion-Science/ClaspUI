@@ -67,6 +67,7 @@ const claspuiAPI = {
   // ---------------------------------------------------------------------------
 
   ideSelectFolder: () => ipcRenderer.invoke('ide:selectFolder'),
+  ideOpenPath: (folderPath) => ipcRenderer.invoke('ide:openPath', folderPath),
   readDir: (dirPath) => ipcRenderer.invoke('fs:readDir', dirPath),
   readFile: (filePath) => ipcRenderer.invoke('fs:readFile', filePath),
   writeFile: (params) => ipcRenderer.invoke('fs:writeFile', params),
