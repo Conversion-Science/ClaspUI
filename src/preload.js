@@ -63,6 +63,15 @@ const claspuiAPI = {
   selectFolderForPush: () => ipcRenderer.invoke('dialog:selectFolderForPush'),
 
   // ---------------------------------------------------------------------------
+  // IDE / File System Operations
+  // ---------------------------------------------------------------------------
+
+  ideSelectFolder: () => ipcRenderer.invoke('ide:selectFolder'),
+  readDir: (dirPath) => ipcRenderer.invoke('fs:readDir', dirPath),
+  readFile: (filePath) => ipcRenderer.invoke('fs:readFile', filePath),
+  writeFile: (params) => ipcRenderer.invoke('fs:writeFile', params),
+
+  // ---------------------------------------------------------------------------
   // Event Listeners
   // ---------------------------------------------------------------------------
 

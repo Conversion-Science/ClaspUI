@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com;">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; worker-src 'self';">
   <title>ClaspUI - Apps Script Backup Manager</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -95,6 +95,13 @@
               <line x1="12" y1="3" x2="12" y2="15"/>
             </svg>
             <span>Push Code</span>
+          </button>
+          <button class="nav-item" data-view="ide">
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <polyline points="16 18 22 12 16 6"></polyline>
+              <polyline points="8 6 2 12 8 18"></polyline>
+            </svg>
+            <span>Code Editor</span>
           </button>
           <button class="nav-item" data-view="github">
             <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
@@ -321,8 +328,44 @@
             </div>
           </div>
         </div>
-        
-        
+        <!-- Code Editor (IDE) View -->
+        <div id="ideView" class="view hidden">
+          <div class="toolbar">
+            <div class="toolbar-left">
+              <h2>Code Editor</h2>
+              <span class="project-count" id="ideProjectLabel">No project opened</span>
+            </div>
+            <div class="toolbar-right">
+              <button class="btn btn-secondary" id="ideOpenProjectBtn">
+                <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>
+                </svg>
+                <span>Open Project</span>
+              </button>
+            </div>
+          </div>
+
+          <div class="ide-body">
+            <aside class="ide-sidebar">
+              <div class="ide-sidebar-header">
+                <h3>Explorer</h3>
+                <div class="ide-project-name" id="ideProjectName"></div>
+              </div>
+              <div class="ide-file-tree" id="ideFileTree">
+                <p class="ide-file-tree-empty">Open a project folder to browse its files</p>
+              </div>
+            </aside>
+
+            <div class="ide-editor-wrap">
+              <div class="ide-editor-tabs">
+                <span class="ide-current-file" id="ideCurrentFileName">No file selected</span>
+                <span class="ide-save-status" id="ideSaveStatus"></span>
+              </div>
+              <div class="ide-monaco-container" id="ideMonacoContainer"></div>
+            </div>
+          </div>
+        </div>
+
         <!-- GITHUB VIEW SECTION -->
         <div id="githubView" class="view">
           <div class="github-container">
@@ -525,6 +568,7 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
+  <script src="vendor/vs/loader.js"></script>
   <script src="renderer.js"></script>
   <script src="github-renderer.js"></script>
 </body>

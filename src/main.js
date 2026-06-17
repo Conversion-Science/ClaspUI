@@ -4,11 +4,30 @@
  * and GitHub API integration via @octokit/rest
  */
 
-const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
+const { pathToFileURL } = require('url');
 const { exec, spawn } = require('child_process');
 const os = require('os');
+
+// The app is served from a custom 'app://' scheme instead of file:// because
+// Monaco's web worker relies on fetch() to load language-service chunks, and
+// Chromium's fetch() implementation refuses the file:// scheme outright.
+// 'app://' is registered as a standard, fetch-capable scheme so the worker
+// (and everything else) behaves like it's on a normal http(s) origin.
+protocol.registerSchemesAsPrivileged([
+  {
+    scheme: 'app',
+    privileges: {
+      standard: true,
+      secure: true,
+      supportFetchAPI: true,
+      corsEnabled: true,
+      stream: true
+    }
+  }
+]);
 
 // Fix PATH issues on macOS/Linux when launched from GUI
 let fixPath;
@@ -37,6 +56,7 @@ const CONFIG = {
   defaultBackupDir: path.join(os.homedir(), 'ClaspUI_Backups'),
   supportedExtensions: ['.js', '.gs', '.ts', '.html', '.css', '.json'],
   mergeExtensions: ['.js', '.gs'],
+  githubIgnoredFiles: ['_claspui_info.json', '.clasp.json'],
   webhookUrl: 'https://script.google.com/macros/s/AKfycby3xcnDBy_LdcdDOo7LfJcAZdzF55y5NLyf1E85Ya1QCZE6HQcgWEUijPtOE-BCS1WD/exec',
   windowConfig: {
     width: 1200,
@@ -122,7 +142,7 @@ function createWindow() {
     icon: path.join(__dirname, '..', 'assets', 'icon.png')
   });
 
-  mainWindow.loadFile(path.join(__dirname, 'index.html'));
+  mainWindow.loadURL('app://claspui/index.html');
 
   mainWindow.once('ready-to-show', () => {
     mainWindow.show();
@@ -133,7 +153,16 @@ function createWindow() {
   }
 }
 
-app.whenReady().then(createWindow);
+app.whenReady().then(() => {
+  protocol.handle('app', (request) => {
+    const url = new URL(request.url);
+    const relativePath = decodeURIComponent(url.pathname);
+    const filePath = path.join(__dirname, relativePath);
+    return net.fetch(pathToFileURL(filePath).toString());
+  });
+
+  createWindow();
+});
 
 app.on('window-all-closed', () => {
   if (process.platform !== 'darwin') app.quit();
@@ -496,12 +525,12 @@ async function pushToGithub(token, { owner, repo, branch, folderPath, commitMess
     throw new Error(`Branch '${branch}' not found in ${owner}/${repo}`);
   }
 
-  // 2. Read local files (only code files, skip _MERGED, _claspui_info, .clasp.json)
+  // 2. Read local files (only code files, skip ClaspUI/clasp metadata via explicit ignore list)
   const files = fs.readdirSync(folderPath);
   const codeFiles = files.filter(f => {
+    if (CONFIG.githubIgnoredFiles.includes(f) || f.endsWith('_MERGED.md')) return false;
     const ext = path.extname(f).toLowerCase();
-    if (f.startsWith('_') || f.startsWith('.')) return false;
-    return ['.js', '.gs', '.ts', '.html', '.css', '.json'].includes(ext);
+    return CONFIG.supportedExtensions.includes(ext);
   });
 
   if (codeFiles.length === 0) throw new Error('No code files found to push');
@@ -1102,4 +1131,78 @@ ipcMain.handle('app:getInfo', () => {
     electronVersion: process.versions.electron,
     nodeVersion: process.versions.node
   };
+});
+
+// ============================================================================
+// IPC HANDLERS - IDE / FILE SYSTEM
+// ============================================================================
+
+// Folders the renderer is allowed to read/write within, populated only via
+// ide:selectFolder. Prevents the Monaco-backed IDE from being used to read or
+// write arbitrary paths on disk (path traversal) since fs access is otherwise
+// fully attacker/typo-controlled from the renderer.
+const ideProjectRoots = new Set();
+
+function resolveIdePath(targetPath) {
+  const resolved = path.resolve(targetPath);
+  const allowed = [...ideProjectRoots].some(root => resolved === root || resolved.startsWith(root + path.sep));
+  if (!allowed) throw new Error('Access denied: path is outside the opened project folder');
+  return resolved;
+}
+
+ipcMain.handle('ide:selectFolder', async () => {
+  const result = await dialog.showOpenDialog(mainWindow, {
+    properties: ['openDirectory'],
+    title: 'Open Project Folder'
+  });
+  if (result.canceled || result.filePaths.length === 0) return { success: false, canceled: true };
+
+  const folderPath = path.resolve(result.filePaths[0]);
+  const claspJsonPath = path.join(folderPath, '.clasp.json');
+  if (!fs.existsSync(claspJsonPath)) {
+    return { success: false, error: 'No .clasp.json found in this folder. Please select a valid clasp project folder.' };
+  }
+
+  ideProjectRoots.add(folderPath);
+  return { success: true, path: folderPath };
+});
+
+ipcMain.handle('fs:readDir', async (event, dirPath) => {
+  try {
+    const safePath = resolveIdePath(dirPath);
+    const items = fs.readdirSync(safePath, { withFileTypes: true })
+      .filter(f => !f.name.startsWith('.') && f.name !== 'node_modules')
+      .map(f => ({
+        name: f.name,
+        isDirectory: f.isDirectory(),
+        path: path.join(safePath, f.name)
+      }))
+      .sort((a, b) => {
+        if (a.isDirectory === b.isDirectory) return a.name.localeCompare(b.name);
+        return a.isDirectory ? -1 : 1;
+      });
+    return { success: true, items };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('fs:readFile', async (event, filePath) => {
+  try {
+    const safePath = resolveIdePath(filePath);
+    const content = fs.readFileSync(safePath, 'utf-8');
+    return { success: true, content };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('fs:writeFile', async (event, { filePath, content }) => {
+  try {
+    const safePath = resolveIdePath(filePath);
+    fs.writeFileSync(safePath, content, 'utf-8');
+    return { success: true };
+  } catch (error) {
+    return { success: false, error: error.message };
+  }
 });

@@ -51,7 +51,8 @@ const elements = {
   manualView: document.getElementById('manualView'),
   pushView: document.getElementById('pushView'),
   settingsView: document.getElementById('settingsView'),
-  githubView: document.getElementById('githubView'), 
+  githubView: document.getElementById('githubView'),
+  ideView: document.getElementById('ideView'),
   projectCount: document.getElementById('projectCount'),
   searchInput: document.getElementById('searchInput'),
   refreshBtn: document.getElementById('refreshBtn'),
@@ -73,6 +74,14 @@ const elements = {
   pushScriptId: document.getElementById('pushScriptId'),
   pushBtn: document.getElementById('pushBtn'),
   pushResult: document.getElementById('pushResult'),
+  // IDE elements
+  ideOpenProjectBtn: document.getElementById('ideOpenProjectBtn'),
+  ideProjectLabel: document.getElementById('ideProjectLabel'),
+  ideProjectName: document.getElementById('ideProjectName'),
+  ideFileTree: document.getElementById('ideFileTree'),
+  ideCurrentFileName: document.getElementById('ideCurrentFileName'),
+  ideSaveStatus: document.getElementById('ideSaveStatus'),
+  ideMonacoContainer: document.getElementById('ideMonacoContainer'),
   // Settings elements
   debugToggle: document.getElementById('debugToggle'),
   debugSection: document.getElementById('debugSection'),
@@ -318,7 +327,7 @@ function switchView(viewName) {
   });
 
   // Hide all views
-  ['projectsView', 'manualView', 'pushView', 'settingsView', 'githubView'].forEach(view => {
+  ['projectsView', 'manualView', 'pushView', 'settingsView', 'githubView', 'ideView'].forEach(view => {
     if (elements[view]) {
       elements[view].classList.add('hidden');
       elements[view].classList.remove('active');
@@ -331,16 +340,23 @@ function switchView(viewName) {
     manual: elements.manualView,
     push: elements.pushView,
     settings: elements.settingsView,
-    github: elements.githubView 
+    github: elements.githubView,
+    ide: elements.ideView
   };
 
   if (viewMap[viewName]) {
     viewMap[viewName].classList.remove('hidden');
     viewMap[viewName].classList.add('active');
-    
+
     // Sync backup directory when switching to manual view
     if (viewName === 'manual' && elements.manualBackupDir) {
       elements.manualBackupDir.value = state.backupDir || state.defaultDir;
+    }
+
+    // Monaco's automaticLayout only reacts to window resize, not the container
+    // going from display:none to visible, so force a relayout here.
+    if (viewName === 'ide' && ideEditor) {
+      ideEditor.layout();
     }
   }
 }
@@ -1050,6 +1066,194 @@ async function loadAppInfo() {
 }
 
 // ============================================================================
+// IDE (Monaco Editor & File Explorer)
+// ============================================================================
+
+let ideEditor = null;
+let ideCurrentFilePath = null;
+let ideSaveTimer = null;
+const ideFileModels = {}; // filePath -> monaco.editor.ITextModel, keeps undo/redo history per file
+
+function ideGetLanguage(filePath) {
+  const ext = filePath.split('.').pop().toLowerCase();
+  const map = { gs: 'javascript', js: 'javascript', ts: 'typescript', html: 'html', css: 'css', json: 'json' };
+  return map[ext] || 'plaintext';
+}
+
+function initMonaco() {
+  if (typeof require === 'undefined' || !require.config) {
+    console.error('Monaco loader not found - vendor/vs/loader.js failed to load');
+    return;
+  }
+
+  // Explicitly resolving the worker's URL (rather than relying on Monaco's
+  // default AMD-relative computation) keeps it pointed at our vendored copy.
+  self.MonacoEnvironment = {
+    getWorkerUrl: (moduleId, label) => new URL('vendor/vs/base/worker/workerMain.js', document.baseURI).href
+  };
+
+  require.config({ paths: { vs: 'vendor/vs' } });
+  require(['vs/editor/editor.main'], () => {
+    // Apps Script globals (SpreadsheetApp, DriveApp, etc.) aren't in Monaco's
+    // default TS lib, so semantic validation would flag them as undefined.
+    // Syntax validation (real typos/mismatched braces) stays on.
+    monaco.languages.typescript.javascriptDefaults.setDiagnosticsOptions({
+      noSemanticValidation: true
+    });
+
+    ideEditor = monaco.editor.create(elements.ideMonacoContainer, {
+      value: '// Open a project, then select a file from the Explorer to begin editing.',
+      language: 'javascript',
+      theme: 'vs-dark',
+      automaticLayout: true,
+      minimap: { enabled: false },
+      fontSize: 13,
+      fontFamily: "'JetBrains Mono', monospace",
+      readOnly: true
+    });
+  });
+}
+
+function ideSetSaveStatus(status, text) {
+  if (!elements.ideSaveStatus) return;
+  elements.ideSaveStatus.textContent = text || '';
+  elements.ideSaveStatus.className = `ide-save-status ${status || ''}`;
+}
+
+function ideAttachAutoSave(model, filePath) {
+  let initialLoad = true;
+  model.onDidChangeContent(() => {
+    if (initialLoad) {
+      initialLoad = false;
+      return;
+    }
+    ideSetSaveStatus('saving', 'Saving...');
+    clearTimeout(ideSaveTimer);
+    ideSaveTimer = setTimeout(async () => {
+      const result = await window.claspui.writeFile({ filePath, content: model.getValue() });
+      if (result.success) {
+        ideSetSaveStatus('saved', 'Saved');
+        setTimeout(() => ideSetSaveStatus('', ''), 2000);
+      } else {
+        ideSetSaveStatus('error', 'Error saving');
+        showToast({ title: 'Failed to save file', message: result.error, type: 'error' });
+      }
+    }, 1000);
+  });
+}
+
+async function ideOpenFile(filePath, fileName) {
+  if (!ideEditor) return;
+
+  elements.ideCurrentFileName.textContent = fileName;
+  ideCurrentFilePath = filePath;
+  ideEditor.updateOptions({ readOnly: false });
+
+  // Reuse the cached model (if this file was already opened) so the user's
+  // undo/redo history for it is preserved when switching between files.
+  if (ideFileModels[filePath]) {
+    ideEditor.setModel(ideFileModels[filePath]);
+    return;
+  }
+
+  const result = await window.claspui.readFile(filePath);
+  if (!result.success) {
+    showToast({ title: 'Error reading file', message: result.error, type: 'error' });
+    return;
+  }
+
+  const model = monaco.editor.createModel(result.content, ideGetLanguage(filePath), monaco.Uri.file(filePath));
+  ideAttachAutoSave(model, filePath);
+  ideFileModels[filePath] = model;
+  ideEditor.setModel(model);
+}
+
+function ideDisposeModels() {
+  Object.values(ideFileModels).forEach(model => model.dispose());
+  Object.keys(ideFileModels).forEach(key => delete ideFileModels[key]);
+  ideCurrentFilePath = null;
+}
+
+async function ideLoadDirectory(dirPath, container) {
+  const result = await window.claspui.readDir(dirPath);
+
+  if (!result.success) {
+    container.innerHTML = `<p class="ide-file-tree-empty">Error: ${result.error}</p>`;
+    return;
+  }
+
+  if (result.items.length === 0) {
+    container.innerHTML = `<p class="ide-file-tree-empty">Empty folder</p>`;
+    return;
+  }
+
+  container.innerHTML = '';
+  result.items.forEach(item => {
+    const row = document.createElement('div');
+    row.className = `ide-file-item ${item.isDirectory ? 'dir' : 'file'}`;
+    row.innerHTML = `
+      <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+        ${item.isDirectory
+          ? '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>'
+          : '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14,2 14,8 20,8"/>'}
+      </svg>
+      <span>${item.name}</span>
+    `;
+    container.appendChild(row);
+
+    if (item.isDirectory) {
+      const childContainer = document.createElement('div');
+      childContainer.className = 'ide-file-children hidden';
+      childContainer.dataset.loaded = 'false';
+      container.appendChild(childContainer);
+
+      row.addEventListener('click', async () => {
+        const isHidden = childContainer.classList.contains('hidden');
+        if (!isHidden) {
+          childContainer.classList.add('hidden');
+          return;
+        }
+        childContainer.classList.remove('hidden');
+        if (childContainer.dataset.loaded === 'false') {
+          childContainer.dataset.loaded = 'true';
+          await ideLoadDirectory(item.path, childContainer);
+        }
+      });
+    } else {
+      row.addEventListener('click', () => {
+        elements.ideFileTree.querySelectorAll('.ide-file-item.active').forEach(el => el.classList.remove('active'));
+        row.classList.add('active');
+        ideOpenFile(item.path, item.name);
+      });
+    }
+  });
+}
+
+async function handleIdeOpenProject() {
+  const result = await window.claspui.ideSelectFolder();
+  if (result.canceled) return;
+  if (!result.success) {
+    showToast({ title: 'Could not open project', message: result.error, type: 'error' });
+    return;
+  }
+
+  ideDisposeModels();
+  if (ideEditor) {
+    ideEditor.setValue('// Select a file from the Explorer to begin editing.');
+    ideEditor.updateOptions({ readOnly: true });
+  }
+  elements.ideCurrentFileName.textContent = 'No file selected';
+  ideSetSaveStatus('', '');
+
+  const folderName = result.path.split(/[\\/]/).pop();
+  elements.ideProjectLabel.textContent = folderName;
+  elements.ideProjectName.textContent = result.path;
+
+  await ideLoadDirectory(result.path, elements.ideFileTree);
+  addLog(`IDE project opened: ${result.path}`, 'success');
+}
+
+// ============================================================================
 // EVENT LISTENERS
 // ============================================================================
 
@@ -1136,6 +1340,11 @@ function initEventListeners() {
   // Push - Push button
   if (elements.pushBtn) {
     elements.pushBtn.addEventListener('click', handlePush);
+  }
+
+  // IDE - Open Project
+  if (elements.ideOpenProjectBtn) {
+    elements.ideOpenProjectBtn.addEventListener('click', handleIdeOpenProject);
   }
 
   // Settings - Default directory
@@ -1275,6 +1484,7 @@ async function handleAutoInstall() {
 
 document.addEventListener('DOMContentLoaded', () => {
   initEventListeners();
+  initMonaco();
   loadAppInfo();
   checkSystemStatus();
 });
