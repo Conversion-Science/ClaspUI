@@ -9,6 +9,7 @@
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="github-styles.css">
 </head>
 <body>
   <!-- Title Bar (Draggable) -->
@@ -94,6 +95,12 @@
               <line x1="12" y1="3" x2="12" y2="15"/>
             </svg>
             <span>Push Code</span>
+          </button>
+          <button class="nav-item" data-view="github">
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+              <path d="M8 0C3.58 0 0 3.58 0 8c0 3.54 2.29 6.53 5.47 7.59.4.07.55-.17.55-.38 0-.19-.01-.82-.01-1.49-2.01.37-2.53-.49-2.69-.94-.09-.23-.48-.94-.82-1.13-.28-.15-.68-.52-.01-.53.63-.01 1.08.58 1.23.82.72 1.21 1.87.87 2.33.66.07-.52.28-.87.51-1.07-1.78-.2-3.64-.89-3.64-3.95 0-.87.31-1.59.82-2.15-.08-.2-.36-1.02.08-2.12 0 0 .67-.21 2.2.82.64-.18 1.32-.27 2-.27.68 0 1.36.09 2 .27 1.53-1.04 2.2-.82 2.2-.82.44 1.1.16 1.92.08 2.12.51.56.82 1.27.82 2.15 0 3.07-1.87 3.75-3.65 3.95.29.25.54.73.54 1.48 0 1.07-.01 1.93-.01 2.2 0 .21.15.46.55.38A8.013 8.013 0 0016 8c0-4.42-3.58-8-8-8z" fill="currentColor"/>
+            </svg>
+            GitHub
           </button>
           <button class="nav-item" data-view="settings">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -314,6 +321,113 @@
             </div>
           </div>
         </div>
+        
+        
+        <!-- GITHUB VIEW SECTION -->
+        <div id="githubView" class="view">
+          <div class="github-container">
+            <!-- Header -->
+            <div class="github-header">
+              <h2>GitHub Sync</h2>
+              <p class="github-description">Push and pull Apps Script code to GitHub repositories using your Personal Access Token.</p>
+            </div>
+
+            <!-- Authentication Section -->
+            <div class="github-auth">
+              <div class="github-auth-header">
+                <h3>Authentication</h3>
+                <div id="githubUserBadge" class="github-user-badge hidden">
+                  <span class="status-dot"></span>
+                  <span class="github-username"></span>
+                </div>
+              </div>
+              
+              <div class="github-token-row">
+                <input type="password" id="githubTokenInput" placeholder="ghp_xxxxxxxxxxxxxxxxxxxx" />
+                <button id="githubConnectBtn" class="btn btn-primary">Connect</button>
+                <button id="githubDisconnectBtn" class="btn btn-secondary hidden">Disconnect</button>
+              </div>
+              
+              <span class="github-token-hint">
+                Generate a PAT at <a href="#" id="githubTokenLink">github.com/settings/tokens</a> with <code>repo</code> scope.
+              </span>
+            </div>
+
+            <!-- Result Area -->
+            <div id="githubResultArea"></div>
+
+            <!-- Sync Section (hidden until authenticated) -->
+            <div id="githubSyncSection" class="github-sync hidden">
+              <h3>Repository & Branch</h3>
+              
+              <!-- Repository Select -->
+              <div class="github-form-group">
+                <label>Repository</label>
+                <div class="github-select-wrapper">
+                  <select id="githubRepoSelect">
+                    <option value="">Select repository...</option>
+                  </select>
+                </div>
+              </div>
+              
+              <!-- Create New Repo (inline, hidden by default) -->
+              <div id="githubCreateRepoForm" class="github-create-inline hidden">
+                <input type="text" id="githubNewRepoName" placeholder="new-repo-name" />
+                <button id="githubCreateRepoBtn" class="btn btn-primary">Create</button>
+                <button id="githubCancelCreateRepoBtn" class="btn btn-secondary">Cancel</button>
+              </div>
+              
+              <!-- Branch Select -->
+              <div class="github-form-group">
+                <label>Branch</label>
+                <div class="github-select-wrapper">
+                  <select id="githubBranchSelect">
+                    <option value="">Select branch...</option>
+                  </select>
+                </div>
+              </div>
+              
+              <!-- Create New Branch (inline, hidden by default) -->
+              <div id="githubCreateBranchForm" class="github-create-inline hidden">
+                <input type="text" id="githubNewBranchName" placeholder="new-branch-name" />
+                <button id="githubCreateBranchBtn" class="btn btn-primary">Create</button>
+                <button id="githubCancelCreateBranchBtn" class="btn btn-secondary">Cancel</button>
+              </div>
+              
+              <!-- Local Folder -->
+              <div class="github-form-group">
+                <label>Local Folder</label>
+                <div class="github-folder-selector">
+                  <input type="text" id="githubFolderPath" readonly placeholder="Select a folder..." />
+                  <button id="githubBrowseFolderBtn" class="btn btn-secondary">Browse</button>
+                </div>
+              </div>
+              
+              <!-- Commit Message (for push) -->
+              <div class="github-form-group">
+                <label>Commit Message (optional)</label>
+                <input type="text" id="githubCommitMessage" class="github-commit-input" placeholder="ClaspUI sync" />
+              </div>
+              
+              <!-- Action Buttons -->
+              <div class="github-actions">
+                <button id="githubPushBtn" class="btn btn-github btn-lg">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                    <path d="M8 2l4 4H9v6H7V6H4l4-4z" fill="currentColor"/>
+                  </svg>
+                  Push to GitHub
+                </button>
+                <button id="githubPullBtn" class="btn btn-github-pull btn-lg">
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none">
+                    <path d="M8 14l-4-4h3V4h2v6h3l-4 4z" fill="currentColor"/>
+                  </svg>
+                  Pull from GitHub
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+
 
         <!-- Settings View -->
         <div id="settingsView" class="view hidden">
@@ -412,5 +526,6 @@
   <div id="toastContainer" class="toast-container"></div>
 
   <script src="renderer.js"></script>
+  <script src="github-renderer.js"></script>
 </body>
 </html>

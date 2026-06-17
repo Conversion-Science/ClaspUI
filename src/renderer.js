@@ -51,6 +51,7 @@ const elements = {
   manualView: document.getElementById('manualView'),
   pushView: document.getElementById('pushView'),
   settingsView: document.getElementById('settingsView'),
+  githubView: document.getElementById('githubView'), 
   projectCount: document.getElementById('projectCount'),
   searchInput: document.getElementById('searchInput'),
   refreshBtn: document.getElementById('refreshBtn'),
@@ -317,7 +318,7 @@ function switchView(viewName) {
   });
 
   // Hide all views
-  ['projectsView', 'manualView', 'pushView', 'settingsView'].forEach(view => {
+  ['projectsView', 'manualView', 'pushView', 'settingsView', 'githubView'].forEach(view => {
     if (elements[view]) {
       elements[view].classList.add('hidden');
       elements[view].classList.remove('active');
@@ -329,7 +330,8 @@ function switchView(viewName) {
     projects: elements.projectsView,
     manual: elements.manualView,
     push: elements.pushView,
-    settings: elements.settingsView
+    settings: elements.settingsView,
+    github: elements.githubView 
   };
 
   if (viewMap[viewName]) {

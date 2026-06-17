@@ -15,132 +15,79 @@ const claspuiAPI = {
   // System Operations
   // ---------------------------------------------------------------------------
 
-  /**
-   * Check system status (clasp installation, login status)
-   */
   checkStatus: () => ipcRenderer.invoke('system:checkStatus'),
-
-  /**
-   * Installs Clasp when user does not have Clasp installed
-   */
   installClasp: () => ipcRenderer.invoke('clasp:install'),
-
-  /**
-   * Open a folder in the system file explorer
-   */
   openFolder: (folderPath) => ipcRenderer.invoke('system:openFolder', folderPath),
-
-  /**
-   * Open a URL in the default browser
-   */
   openExternal: (url) => ipcRenderer.invoke('system:openExternal', url),
-
-  /**
-   * Get application information
-   */
   getAppInfo: () => ipcRenderer.invoke('app:getInfo'),
 
   // ---------------------------------------------------------------------------
   // Settings Operations
   // ---------------------------------------------------------------------------
 
-  /**
-   * Get the default backup directory setting
-   */
   getDefaultDir: () => ipcRenderer.invoke('settings:getDefaultDir'),
-
-  /**
-   * Set the default backup directory setting (persistent)
-   */
   setDefaultDir: (newDir) => ipcRenderer.invoke('settings:setDefaultDir', newDir),
+  getGithubToken: () => ipcRenderer.invoke('settings:getGithubToken'),
+  setGithubToken: (token) => ipcRenderer.invoke('settings:setGithubToken', token),
 
   // ---------------------------------------------------------------------------
   // Clasp Operations
   // ---------------------------------------------------------------------------
 
-  /**
-   * Login to clasp (opens browser for OAuth)
-   */
   login: () => ipcRenderer.invoke('clasp:login'),
-
-  /**
-   * Logout from clasp
-   */
   logout: () => ipcRenderer.invoke('clasp:logout'),
-
-  /**
-   * List all Apps Script projects
-   */
   listProjects: () => ipcRenderer.invoke('clasp:listProjects'),
-
-  /**
-   * Validate and extract script ID from URL or direct ID
-   */
   validateScriptId: (input) => ipcRenderer.invoke('clasp:validateScriptId', input),
-
-  /**
-   * Get project name by script ID (from clasp list)
-   */
   getProjectName: (scriptId) => ipcRenderer.invoke('clasp:getProjectName', scriptId),
-
-  /**
-   * Download and backup a single project
-   */
   downloadProject: (params) => ipcRenderer.invoke('clasp:downloadProject', params),
-
-  /**
-   * Batch download multiple projects
-   */
   batchDownload: (params) => ipcRenderer.invoke('clasp:batchDownload', params),
-
-  /**
-   * Push local project to Apps Script
-   */
   pushProject: (params) => ipcRenderer.invoke('clasp:pushProject', params),
+
+  // ---------------------------------------------------------------------------
+  // GitHub Operations
+  // ---------------------------------------------------------------------------
+
+  githubValidateToken: (token) => ipcRenderer.invoke('github:validateToken', token),
+  githubListRepos: (params) => ipcRenderer.invoke('github:listRepos', params),
+  githubListBranches: (params) => ipcRenderer.invoke('github:listBranches', params),
+  githubCreateRepo: (params) => ipcRenderer.invoke('github:createRepo', params),
+  githubCreateBranch: (params) => ipcRenderer.invoke('github:createBranch', params),
+  githubPush: (params) => ipcRenderer.invoke('github:push', params),
+  githubPull: (params) => ipcRenderer.invoke('github:pull', params),
 
   // ---------------------------------------------------------------------------
   // Dialog Operations
   // ---------------------------------------------------------------------------
 
-  /**
-   * Open directory selection dialog
-   */
   selectDirectory: () => ipcRenderer.invoke('dialog:selectDirectory'),
-
-  /**
-   * Open folder selection dialog for push (validates .clasp.json)
-   */
   selectFolderForPush: () => ipcRenderer.invoke('dialog:selectFolderForPush'),
 
   // ---------------------------------------------------------------------------
   // Event Listeners
   // ---------------------------------------------------------------------------
 
-  /**
-   * Listen for download progress updates
-   */
   onDownloadProgress: (callback) => {
     const handler = (event, data) => callback(data);
     ipcRenderer.on('download:progress', handler);
     return () => ipcRenderer.removeListener('download:progress', handler);
   },
 
-  /**
-   * Listen for batch download progress updates
-   */
   onBatchProgress: (callback) => {
     const handler = (event, data) => callback(data);
     ipcRenderer.on('batch:progress', handler);
     return () => ipcRenderer.removeListener('batch:progress', handler);
   },
 
-  /**
-   * Listen for push progress updates
-   */
   onPushProgress: (callback) => {
     const handler = (event, data) => callback(data);
     ipcRenderer.on('push:progress', handler);
     return () => ipcRenderer.removeListener('push:progress', handler);
+  },
+
+  onGithubProgress: (callback) => {
+    const handler = (event, data) => callback(data);
+    ipcRenderer.on('github:progress', handler);
+    return () => ipcRenderer.removeListener('github:progress', handler);
   }
 };
 

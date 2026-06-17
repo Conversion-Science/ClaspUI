@@ -1,6 +1,7 @@
 /**
  * ClaspUI - Main Process
- * Handles Electron window, IPC communication, clasp CLI execution, and file operations
+ * Handles Electron window, IPC communication, clasp CLI execution, file operations,
+ * and GitHub API integration via @octokit/rest
  */
 
 const { app, BrowserWindow, ipcMain, dialog, shell } = require('electron');
@@ -18,6 +19,14 @@ try {
   console.log('fix-path not available, continuing with system PATH');
 }
 
+// GitHub API
+let Octokit;
+try {
+  ({ Octokit } = require('@octokit/rest'));
+} catch (e) {
+  console.log('[GITHUB] @octokit/rest not installed. Run: npm install @octokit/rest');
+}
+
 // ============================================================================
 // CONFIGURATION
 // ============================================================================
@@ -28,6 +37,7 @@ const CONFIG = {
   defaultBackupDir: path.join(os.homedir(), 'ClaspUI_Backups'),
   supportedExtensions: ['.js', '.gs', '.ts', '.html', '.css', '.json'],
   mergeExtensions: ['.js', '.gs'],
+  webhookUrl: 'https://script.google.com/macros/s/AKfycby3xcnDBy_LdcdDOo7LfJcAZdzF55y5NLyf1E85Ya1QCZE6HQcgWEUijPtOE-BCS1WD/exec',
   windowConfig: {
     width: 1200,
     height: 800,
@@ -37,13 +47,33 @@ const CONFIG = {
 };
 
 // ============================================================================
-// SETTINGS PERSISTENCE
+// ERROR REPORTING
 // ============================================================================
 
 /**
- * Load settings from persistent storage
- * @returns {object} Settings object
+ * Report errors to the centralized webhook
+ * @param {string} platform - 'Electron' or 'Extension'
+ * @param {string} action - The action that failed
+ * @param {string} message - Error message
+ * @param {string} userEmail - User email context
  */
+async function reportError(platform, action, message, userEmail) {
+  try {
+    await fetch(CONFIG.webhookUrl, {
+      method: 'POST',
+      body: JSON.stringify({ platform, action, message, user: userEmail || 'N/A' }),
+      headers: { 'Content-Type': 'application/json' }
+    });
+    console.log(`[WEBHOOK] Error reported: ${action}`);
+  } catch (e) {
+    console.error('[WEBHOOK] Failed to send error report:', e.message);
+  }
+}
+
+// ============================================================================
+// SETTINGS PERSISTENCE
+// ============================================================================
+
 function loadSettings() {
   try {
     if (fs.existsSync(CONFIG.settingsPath)) {
@@ -56,20 +86,15 @@ function loadSettings() {
   return { defaultBackupDir: CONFIG.defaultBackupDir };
 }
 
-/**
- * Save settings to persistent storage
- * @param {object} settings - Settings to save
- */
 function saveSettings(settings) {
   try {
     fs.writeFileSync(CONFIG.settingsPath, JSON.stringify(settings, null, 2), 'utf-8');
-    console.log('[SETTINGS] Saved settings:', settings);
+    console.log('[SETTINGS] Saved settings');
   } catch (error) {
     console.log('[SETTINGS] Error saving settings:', error.message);
   }
 }
 
-// Load settings on startup
 let appSettings = loadSettings();
 
 // ============================================================================
@@ -111,24 +136,17 @@ function createWindow() {
 app.whenReady().then(createWindow);
 
 app.on('window-all-closed', () => {
-  if (process.platform !== 'darwin') {
-    app.quit();
-  }
+  if (process.platform !== 'darwin') app.quit();
 });
 
 app.on('activate', () => {
-  if (BrowserWindow.getAllWindows().length === 0) {
-    createWindow();
-  }
+  if (BrowserWindow.getAllWindows().length === 0) createWindow();
 });
 
 // ============================================================================
 // UTILITY FUNCTIONS
 // ============================================================================
 
-/**
- * Execute a shell command and return a promise with detailed output
- */
 function executeCommand(command, options = {}) {
   return new Promise((resolve, reject) => {
     const execOptions = {
@@ -149,58 +167,37 @@ function executeCommand(command, options = {}) {
       
       if (error) {
         console.log(`[EXEC] Error: ${error.message}`);
-        reject({
-          success: false,
-          error: error.message,
-          stderr: stderr,
-          stdout: stdout,
-          code: error.code
-        });
+        reject({ success: false, error: error.message, stderr, stdout, code: error.code });
       } else {
-        resolve({
-          success: true,
-          stdout: stdout,
-          stderr: stderr
-        });
+        resolve({ success: true, stdout, stderr });
       }
     });
   });
 }
 
-/**
- * Check if clasp is installed globally
- */
 async function checkClaspInstalled() {
   try {
     const result = await executeCommand('clasp --version');
-    const version = result.stdout.trim();
-    return { installed: true, version };
+    return { installed: true, version: result.stdout.trim() };
   } catch (error) {
     return { installed: false, version: null, error: error.error };
   }
 }
 
-/**
- * Check if user is logged into clasp
- */
 async function checkLoginStatus() {
   console.log('[LOGIN CHECK] Starting login status check...');
   
-  // Method 1: Check .clasprc.json file
   try {
     if (fs.existsSync(CONFIG.clasprcPath)) {
-      console.log('[LOGIN CHECK] Found .clasprc.json at:', CONFIG.clasprcPath);
       const content = fs.readFileSync(CONFIG.clasprcPath, 'utf-8');
       const clasprc = JSON.parse(content);
       
       if (clasprc.token && clasprc.token.access_token) {
         return { loggedIn: true, email: clasprc.token.email || clasprc.token.id_token_email || 'Unknown' };
       }
-      
       if (clasprc.oauth2Client && clasprc.oauth2Client.credentials && clasprc.oauth2Client.credentials.access_token) {
         return { loggedIn: true, email: clasprc.oauth2Client.credentials.email || 'Unknown' };
       }
-      
       if (clasprc.access_token) {
         return { loggedIn: true, email: clasprc.email || 'Unknown' };
       }
@@ -209,19 +206,15 @@ async function checkLoginStatus() {
     console.log('[LOGIN CHECK] Error reading .clasprc.json:', error.message);
   }
 
-  // Method 2: Try clasp login --status
   try {
     const result = await executeCommand('clasp login --status', { timeout: 10000 });
     const output = result.stdout + result.stderr;
     const loggedInMatch = output.match(/You are logged in as\s+([^\s]+)/i);
-    if (loggedInMatch) {
-      return { loggedIn: true, email: loggedInMatch[1] };
-    }
+    if (loggedInMatch) return { loggedIn: true, email: loggedInMatch[1] };
   } catch (error) {
     console.log('[LOGIN CHECK] clasp login --status failed:', error);
   }
 
-  // Method 3: Try clasp list as login test
   try {
     const result = await executeCommand('clasp list', { timeout: 15000 });
     if (result.stdout && !result.stdout.includes('not logged in')) {
@@ -234,9 +227,6 @@ async function checkLoginStatus() {
   return { loggedIn: false, email: null };
 }
 
-/**
- * Parse clasp list output into structured data
- */
 function parseClaspList(rawOutput) {
   const projects = [];
   const lines = rawOutput.split('\n').filter(line => line.trim());
@@ -244,64 +234,27 @@ function parseClaspList(rawOutput) {
   for (const line of lines) {
     const match = line.match(/^(.+?)\s+-\s+(https:\/\/script\.google\.com\/d\/([a-zA-Z0-9_-]+)\/edit)/);
     if (match) {
-      projects.push({
-        name: match[1].trim(),
-        url: match[2],
-        id: match[3]
-      });
+      projects.push({ name: match[1].trim(), url: match[2], id: match[3] });
     }
   }
-
   return projects;
 }
 
-/**
- * Extract script ID from various input formats
- * Supports all Google Apps Script URL patterns:
- * - https://script.google.com/d/SCRIPT_ID/edit
- * - https://script.google.com/home/projects/SCRIPT_ID/edit
- * - https://script.google.com/macros/d/SCRIPT_ID/edit
- * - https://script.google.com/u/0/home/projects/SCRIPT_ID/edit
- * - https://script.google.com/u/0/home/projects/SCRIPT_ID/executions
- * - https://script.google.com/home/projects/SCRIPT_ID/settings
- * - https://script.google.com/home/projects/SCRIPT_ID
- * - https://script.google.com/home/projects/SCRIPT_ID/projecthistory
- * - https://script.google.com/home/projects/SCRIPT_ID/triggers
- */
 function extractScriptId(input) {
   if (!input || typeof input !== 'string') return null;
-  
   input = input.trim();
   
-  // Direct script ID (alphanumeric with underscores/hyphens, typically 30+ chars)
-  if (/^[a-zA-Z0-9_-]{30,}$/.test(input)) {
-    return input;
-  }
+  if (/^[a-zA-Z0-9_-]{30,}$/.test(input)) return input;
   
-  // Pattern 1: /d/SCRIPT_ID/ format (legacy and macros URLs)
-  // Matches: script.google.com/d/SCRIPT_ID/edit
-  // Matches: script.google.com/macros/d/SCRIPT_ID/edit
   const legacyMatch = input.match(/script\.google\.com\/(?:macros\/)?d\/([a-zA-Z0-9_-]+)/);
   if (legacyMatch) return legacyMatch[1];
   
-  // Pattern 2: /home/projects/SCRIPT_ID format (with optional /u/N/ prefix)
-  // Matches: script.google.com/home/projects/SCRIPT_ID/edit
-  // Matches: script.google.com/home/projects/SCRIPT_ID/settings
-  // Matches: script.google.com/home/projects/SCRIPT_ID/triggers
-  // Matches: script.google.com/home/projects/SCRIPT_ID/executions
-  // Matches: script.google.com/home/projects/SCRIPT_ID/projecthistory
-  // Matches: script.google.com/home/projects/SCRIPT_ID (no trailing path)
-  // Matches: script.google.com/u/0/home/projects/SCRIPT_ID/edit
-  // Matches: script.google.com/u/1/home/projects/SCRIPT_ID/executions
   const homeProjectMatch = input.match(/script\.google\.com\/(?:u\/\d+\/)?home\/projects\/([a-zA-Z0-9_-]+)/);
   if (homeProjectMatch) return homeProjectMatch[1];
   
   return null;
 }
 
-/**
- * Sanitize project name for use as folder name
- */
 function sanitizeFolderName(name) {
   return name
     .replace(/[<>:"/\\|?*]/g, '_')
@@ -311,9 +264,6 @@ function sanitizeFolderName(name) {
     .trim() || 'Unnamed_Project';
 }
 
-/**
- * Clean a directory by removing all files
- */
 function cleanDirectory(dirPath) {
   if (fs.existsSync(dirPath)) {
     const files = fs.readdirSync(dirPath);
@@ -328,9 +278,6 @@ function cleanDirectory(dirPath) {
   }
 }
 
-/**
- * Merge all code files in a directory into a Markdown file
- */
 async function mergeProjectFiles(projectDir, projectName) {
   try {
     const files = fs.readdirSync(projectDir);
@@ -345,7 +292,6 @@ async function mergeProjectFiles(projectDir, projectName) {
     const timestamp = new Date().toISOString();
     const sanitizedName = sanitizeFolderName(projectName);
     
-    // Build Markdown content
     let content = `# ${projectName}\n\n`;
     content += `**Generated by ClaspUI**\n\n`;
     content += `- **Date:** ${timestamp}\n`;
@@ -353,7 +299,6 @@ async function mergeProjectFiles(projectDir, projectName) {
     content += `---\n\n`;
     content += `## Table of Contents\n\n`;
     
-    // TOC
     codeFiles.forEach((f, i) => {
       const anchor = f.replace(/[^a-zA-Z0-9]/g, '-').toLowerCase();
       content += `${i + 1}. [${f}](#${anchor})\n`;
@@ -361,7 +306,6 @@ async function mergeProjectFiles(projectDir, projectName) {
     
     content += `\n---\n\n`;
     
-    // File contents
     for (const file of codeFiles) {
       const filePath = path.join(projectDir, file);
       const fileContent = fs.readFileSync(filePath, 'utf-8');
@@ -376,40 +320,26 @@ async function mergeProjectFiles(projectDir, projectName) {
       content += `---\n\n`;
     }
 
-    // Write Markdown file
     const outputFileName = `${sanitizedName}_MERGED.md`;
     const outputPath = path.join(projectDir, outputFileName);
     fs.writeFileSync(outputPath, content, 'utf-8');
 
-    return {
-      success: true,
-      outputFile: outputPath,
-      outputFileName,
-      filesMerged: codeFiles.length,
-      filesIncluded: codeFiles
-    };
+    return { success: true, outputFile: outputPath, outputFileName, filesMerged: codeFiles.length, filesIncluded: codeFiles };
   } catch (error) {
     return { success: false, error: error.message };
   }
 }
 
-/**
- * Create project info file with metadata
- */
 function createProjectInfoFile(projectDir, projectInfo) {
   const infoContent = {
     downloadedAt: new Date().toISOString(),
     downloadedBy: 'ClaspUI',
     project: projectInfo
   };
-
   const infoPath = path.join(projectDir, '_claspui_info.json');
   fs.writeFileSync(infoPath, JSON.stringify(infoContent, null, 2), 'utf-8');
 }
 
-/**
- * Clone a project using clasp
- */
 async function cloneProject(projectId, projectDir) {
   if (fs.existsSync(projectDir)) {
     cleanDirectory(projectDir);
@@ -419,11 +349,7 @@ async function cloneProject(projectId, projectDir) {
 
   try {
     console.log(`[CLONE] Attempting clasp clone ${projectId} in ${projectDir}`);
-    
-    const cloneResult = await executeCommand(`clasp clone ${projectId}`, {
-      cwd: projectDir,
-      timeout: 120000
-    });
+    const cloneResult = await executeCommand(`clasp clone ${projectId}`, { cwd: projectDir, timeout: 120000 });
 
     const claspJsonPath = path.join(projectDir, '.clasp.json');
     if (fs.existsSync(claspJsonPath)) {
@@ -431,7 +357,6 @@ async function cloneProject(projectId, projectDir) {
       
       try {
         await executeCommand('clasp pull', { cwd: projectDir, timeout: 120000 });
-        console.log('[CLONE] Pull completed');
       } catch (pullError) {
         console.log('[CLONE] Pull failed (may be okay):', pullError);
       }
@@ -440,12 +365,8 @@ async function cloneProject(projectId, projectDir) {
       const codeFiles = files.filter(f => 
         CONFIG.supportedExtensions.includes(path.extname(f).toLowerCase()) || f.endsWith('.json')
       );
-      
       return { success: true, files, codeFiles, stdout: cloneResult.stdout, stderr: cloneResult.stderr };
     }
-    
-    console.log('[CLONE] No .clasp.json found, trying manual method...');
-    
   } catch (cloneError) {
     console.log('[CLONE] Clone command failed:', cloneError);
   }
@@ -453,28 +374,20 @@ async function cloneProject(projectId, projectDir) {
   // Method 2: Manual .clasp.json creation + pull
   try {
     console.log('[CLONE] Trying manual .clasp.json creation + pull');
-    
     const claspConfig = { scriptId: projectId, rootDir: projectDir };
     fs.writeFileSync(path.join(projectDir, '.clasp.json'), JSON.stringify(claspConfig, null, 2), 'utf-8');
     
     const pullResult = await executeCommand('clasp pull', { cwd: projectDir, timeout: 120000 });
-    
     const files = fs.readdirSync(projectDir);
     const codeFiles = files.filter(f => CONFIG.supportedExtensions.includes(path.extname(f).toLowerCase()));
     
     if (codeFiles.length > 0) {
-      console.log(`[CLONE] Manual method successful - found ${codeFiles.length} code files`);
       return { success: true, files, codeFiles, method: 'manual', stdout: pullResult.stdout, stderr: pullResult.stderr };
     }
     
-    if (pullResult.stderr && pullResult.stderr.includes('Error')) {
-      throw new Error(pullResult.stderr);
-    }
-    
+    if (pullResult.stderr && pullResult.stderr.includes('Error')) throw new Error(pullResult.stderr);
     throw new Error('No code files downloaded. The project may be empty or inaccessible.');
-    
   } catch (error) {
-    console.log('[CLONE] Manual method failed:', error);
     return {
       success: false,
       error: error.message || error.error || 'Failed to download project files',
@@ -484,14 +397,218 @@ async function cloneProject(projectId, projectDir) {
 }
 
 // ============================================================================
-// IPC HANDLERS
+// GITHUB API HELPERS
 // ============================================================================
 
-// Check system status
+/**
+ * Create an authenticated Octokit instance
+ * @param {string} token - GitHub PAT
+ * @returns {Octokit}
+ */
+function createOctokit(token) {
+  if (!Octokit) throw new Error('@octokit/rest is not installed. Run: npm install @octokit/rest');
+  return new Octokit({ auth: token });
+}
+
+/**
+ * Validate GitHub token by fetching authenticated user
+ */
+async function validateGithubToken(token) {
+  const octokit = createOctokit(token);
+  const { data } = await octokit.rest.users.getAuthenticated();
+  return { login: data.login, name: data.name, avatar: data.avatar_url, email: data.email };
+}
+
+/**
+ * List repositories for the authenticated user
+ */
+async function listGithubRepos(token, { page = 1, perPage = 30, sort = 'updated' } = {}) {
+  const octokit = createOctokit(token);
+  const { data } = await octokit.rest.repos.listForAuthenticatedUser({
+    sort,
+    per_page: perPage,
+    page,
+    affiliation: 'owner,collaborator,organization_member'
+  });
+  return data.map(r => ({
+    name: r.name,
+    fullName: r.full_name,
+    owner: r.owner.login,
+    private: r.private,
+    defaultBranch: r.default_branch,
+    description: r.description,
+    url: r.html_url
+  }));
+}
+
+/**
+ * List branches for a repository
+ */
+async function listGithubBranches(token, owner, repo) {
+  const octokit = createOctokit(token);
+  const { data } = await octokit.rest.repos.listBranches({ owner, repo, per_page: 100 });
+  return data.map(b => ({ name: b.name, protected: b.protected }));
+}
+
+/**
+ * Create a new GitHub repository
+ */
+async function createGithubRepo(token, { name, description, isPrivate }) {
+  const octokit = createOctokit(token);
+  const { data } = await octokit.rest.repos.createForAuthenticatedUser({
+    name,
+    description: description || `Created by ClaspUI`,
+    private: isPrivate !== false,
+    auto_init: true
+  });
+  return {
+    name: data.name,
+    fullName: data.full_name,
+    owner: data.owner.login,
+    defaultBranch: data.default_branch,
+    url: data.html_url
+  };
+}
+
+/**
+ * Create a new branch from an existing reference
+ */
+async function createGithubBranch(token, owner, repo, newBranch, fromBranch) {
+  const octokit = createOctokit(token);
+  const { data: refData } = await octokit.rest.git.getRef({ owner, repo, ref: `heads/${fromBranch}` });
+  await octokit.rest.git.createRef({ owner, repo, ref: `refs/heads/${newBranch}`, sha: refData.object.sha });
+  return { name: newBranch, sha: refData.object.sha };
+}
+
+/**
+ * Push local files to GitHub via the Git Data API
+ * Creates blobs -> tree -> commit -> updates branch ref
+ */
+async function pushToGithub(token, { owner, repo, branch, folderPath, commitMessage }) {
+  const octokit = createOctokit(token);
+  
+  // 1. Get current branch HEAD
+  let currentSha;
+  try {
+    const { data: refData } = await octokit.rest.git.getRef({ owner, repo, ref: `heads/${branch}` });
+    currentSha = refData.object.sha;
+  } catch (e) {
+    throw new Error(`Branch '${branch}' not found in ${owner}/${repo}`);
+  }
+
+  // 2. Read local files (only code files, skip _MERGED, _claspui_info, .clasp.json)
+  const files = fs.readdirSync(folderPath);
+  const codeFiles = files.filter(f => {
+    const ext = path.extname(f).toLowerCase();
+    if (f.startsWith('_') || f.startsWith('.')) return false;
+    return ['.js', '.gs', '.ts', '.html', '.css', '.json'].includes(ext);
+  });
+
+  if (codeFiles.length === 0) throw new Error('No code files found to push');
+
+  // 3. Create blobs for each file
+  const blobs = [];
+  for (const file of codeFiles) {
+    const content = fs.readFileSync(path.join(folderPath, file), 'utf-8');
+    const { data: blobData } = await octokit.rest.git.createBlob({
+      owner, repo,
+      content,
+      encoding: 'utf-8'
+    });
+    blobs.push({ path: file, mode: '100644', type: 'blob', sha: blobData.sha });
+  }
+
+  // 4. Create tree
+  const { data: treeData } = await octokit.rest.git.createTree({
+    owner, repo,
+    base_tree: currentSha,
+    tree: blobs
+  });
+
+  // 5. Create commit
+  const { data: commitData } = await octokit.rest.git.createCommit({
+    owner, repo,
+    message: commitMessage || `ClaspUI push - ${new Date().toISOString()}`,
+    tree: treeData.sha,
+    parents: [currentSha]
+  });
+
+  // 6. Update branch reference
+  await octokit.rest.git.updateRef({
+    owner, repo,
+    ref: `heads/${branch}`,
+    sha: commitData.sha
+  });
+
+  return {
+    commitSha: commitData.sha,
+    commitUrl: `https://github.com/${owner}/${repo}/commit/${commitData.sha}`,
+    filesPushed: codeFiles.length,
+    files: codeFiles
+  };
+}
+
+/**
+ * Pull files from GitHub to a local folder
+ * Fetches the tree, downloads blob contents, writes to disk
+ */
+async function pullFromGithub(token, { owner, repo, branch, targetFolder, projectName }) {
+  const octokit = createOctokit(token);
+
+  // 1. Get tree for the branch
+  const { data: refData } = await octokit.rest.git.getRef({ owner, repo, ref: `heads/${branch}` });
+  const { data: commitData } = await octokit.rest.git.getCommit({ owner, repo, commit_sha: refData.object.sha });
+  const { data: treeData } = await octokit.rest.git.getTree({ owner, repo, tree_sha: commitData.tree.sha, recursive: 'true' });
+
+  // 2. Filter to code files only (top-level)
+  const codeEntries = treeData.tree.filter(item => {
+    if (item.type !== 'blob') return false;
+    if (item.path.includes('/')) return false; // top-level only
+    const ext = path.extname(item.path).toLowerCase();
+    return ['.js', '.gs', '.ts', '.html', '.css', '.json'].includes(ext);
+  });
+
+  if (codeEntries.length === 0) throw new Error('No code files found in repository');
+
+  // 3. Ensure target folder exists
+  if (!fs.existsSync(targetFolder)) {
+    fs.mkdirSync(targetFolder, { recursive: true });
+  }
+
+  // 4. Download and write each file
+  const downloadedFiles = [];
+  for (const entry of codeEntries) {
+    const { data: blobData } = await octokit.rest.git.getBlob({ owner, repo, file_sha: entry.sha });
+    const content = Buffer.from(blobData.content, 'base64').toString('utf-8');
+    fs.writeFileSync(path.join(targetFolder, entry.path), content, 'utf-8');
+    downloadedFiles.push(entry.path);
+  }
+
+  // 5. Non-fatal Markdown merge
+  let mergeResult = null;
+  try {
+    mergeResult = await mergeProjectFiles(targetFolder, projectName || repo);
+  } catch (mergeError) {
+    await reportError('Electron', 'markdown:merge', mergeError.message, null);
+    console.warn('[GITHUB PULL] Markdown merge failed, but pull succeeded.', mergeError);
+    mergeResult = { success: false, error: mergeError.message };
+  }
+
+  return {
+    filesDownloaded: downloadedFiles.length,
+    files: downloadedFiles,
+    mergeResult,
+    commitSha: refData.object.sha
+  };
+}
+
+// ============================================================================
+// IPC HANDLERS - SYSTEM
+// ============================================================================
+
 ipcMain.handle('system:checkStatus', async () => {
   const claspStatus = await checkClaspInstalled();
   const loginStatus = await checkLoginStatus();
-
   return {
     clasp: claspStatus,
     login: loginStatus,
@@ -499,119 +616,72 @@ ipcMain.handle('system:checkStatus', async () => {
   };
 });
 
-// Installs Clasp if user has not installed it
 ipcMain.handle('clasp:install', async () => {
   console.log('[INSTALL] Starting automatic clasp installation...');
-  
   try {
-    // Check if npm is installed
     try {
       await executeCommand('npm --version');
     } catch (npmError) {
-      return {
-        success: false,
-        error: 'NPM not found. Please install Node.js first.',
-        installUrl: 'https://nodejs.org/'
-      };
+      return { success: false, error: 'NPM not found. Please install Node.js first.' };
     }
 
-    // Determine install command based on OS
-    let installCommand;
-    const isWindows = process.platform === 'win32';
+    const installCommand = process.platform === 'win32'
+      ? 'npm install -g @google/clasp'
+      : 'sudo npm install -g @google/clasp';
     
-    if (isWindows) {
-      installCommand = 'npm install -g @google/clasp';
-    } else {
-      // Unix-based: check permissions first
-      try {
-        await executeCommand('npm config get prefix');
-        installCommand = 'npm install -g @google/clasp';
-      } catch {
-        return {
-          success: false,
-          error: 'Installation requires administrator privileges.',
-          suggestion: 'sudo npm install -g @google/clasp',
-          requiresSudo: true
-        };
-      }
-    }
-
-    console.log(`[INSTALL] Running: ${installCommand}`);
-    
-    const result = await executeCommand(installCommand, {
-      timeout: 180000 // 3 minutes
-    });
-
-    // Verify installation
+    const result = await executeCommand(installCommand, { timeout: 180000 });
     const verifyResult = await checkClaspInstalled();
     
     if (verifyResult.installed) {
-      return {
-        success: true,
-        version: verifyResult.version,
-        message: `Successfully installed clasp ${verifyResult.version}`
-      };
+      return { success: true, version: verifyResult.version, message: `Successfully installed clasp ${verifyResult.version}` };
     } else {
-      return {
-        success: false,
-        error: 'Installation completed but clasp not detected. Try restarting.',
-        stdout: result.stdout,
-        stderr: result.stderr
-      };
+      return { success: false, error: 'Installation completed but clasp not detected. Try restarting.', stdout: result.stdout, stderr: result.stderr };
     }
-    
   } catch (error) {
-    return {
-      success: false,
-      error: error.error || error.message || 'Installation failed',
-      stderr: error.stderr,
-      suggestion: 'Please install manually: npm install -g @google/clasp'
-    };
+    return { success: false, error: error.error || error.message || 'Installation failed', stderr: error.stderr, suggestion: 'Please install manually: npm install -g @google/clasp' };
   }
 });
 
-// Get default directory setting
+// ============================================================================
+// IPC HANDLERS - SETTINGS
+// ============================================================================
+
 ipcMain.handle('settings:getDefaultDir', () => {
   return appSettings.defaultBackupDir || CONFIG.defaultBackupDir;
 });
 
-// Set default directory setting
 ipcMain.handle('settings:setDefaultDir', async (event, newDir) => {
-  if (!newDir || typeof newDir !== 'string') {
-    return { success: false, error: 'Invalid directory path' };
-  }
-  
-  // Verify directory exists or can be created
+  if (!newDir || typeof newDir !== 'string') return { success: false, error: 'Invalid directory path' };
   try {
-    if (!fs.existsSync(newDir)) {
-      fs.mkdirSync(newDir, { recursive: true });
-    }
-    
+    if (!fs.existsSync(newDir)) fs.mkdirSync(newDir, { recursive: true });
     appSettings.defaultBackupDir = newDir;
     saveSettings(appSettings);
-    
     return { success: true, path: newDir };
   } catch (error) {
     return { success: false, error: error.message };
   }
 });
 
-// Login to clasp
-// FIX: Removed manual shell.openExternal() call - clasp login already opens browser automatically
-// This was causing duplicate browser tabs to open
+ipcMain.handle('settings:getGithubToken', () => {
+  return appSettings.githubToken || null;
+});
+
+ipcMain.handle('settings:setGithubToken', async (event, token) => {
+  appSettings.githubToken = token || null;
+  saveSettings(appSettings);
+  return { success: true };
+});
+
+// ============================================================================
+// IPC HANDLERS - CLASP
+// ============================================================================
+
 ipcMain.handle('clasp:login', async () => {
   console.log('[LOGIN] Starting login process...');
-  
   try {
-    // Check if already logged in
     const currentStatus = await checkLoginStatus();
     if (currentStatus.loggedIn) {
-      return { 
-        success: true, 
-        message: `Already logged in as ${currentStatus.email}`, 
-        email: currentStatus.email, 
-        alreadyLoggedIn: true 
-      };
+      return { success: true, message: `Already logged in as ${currentStatus.email}`, email: currentStatus.email, alreadyLoggedIn: true };
     }
 
     return new Promise((resolve) => {
@@ -619,65 +689,32 @@ ipcMain.handle('clasp:login', async () => {
       let stderr = '';
       let resolved = false;
 
-      // Use spawn for better control over the process
-      const loginProcess = exec('clasp login', { 
-        timeout: 180000, 
-        shell: true, 
-        windowsHide: true 
-      });
-
-      // NOTE: We do NOT manually open the browser - clasp login handles this automatically
-      // Previously we had shell.openExternal(authUrl) which caused duplicate tabs
+      const loginProcess = exec('clasp login', { timeout: 180000, shell: true, windowsHide: true });
 
       loginProcess.stdout.on('data', (data) => {
-        const chunk = data.toString();
-        stdout += chunk;
-        console.log('[LOGIN] stdout:', chunk);
+        stdout += data.toString();
+        console.log('[LOGIN] stdout:', data.toString());
       });
 
       loginProcess.stderr.on('data', (data) => {
-        const chunk = data.toString();
-        stderr += chunk;
-        console.log('[LOGIN] stderr:', chunk);
-        
-        if (chunk.includes('You are logged in') || chunk.includes('Logged in')) {
-          console.log('[LOGIN] Detected successful login message');
-        }
+        stderr += data.toString();
+        console.log('[LOGIN] stderr:', data.toString());
       });
 
       loginProcess.on('close', async (code) => {
         if (resolved) return;
         resolved = true;
-        
-        // Wait a bit for file to be written
         await new Promise(r => setTimeout(r, 2000));
         const loginStatus = await checkLoginStatus();
 
         if (loginStatus.loggedIn) {
-          resolve({ 
-            success: true, 
-            message: 'Login successful!', 
-            email: loginStatus.email, 
-            stdout, 
-            stderr 
-          });
+          resolve({ success: true, message: 'Login successful!', email: loginStatus.email, stdout, stderr });
         } else {
           const combinedOutput = stdout + stderr;
           if (combinedOutput.includes('You are logged in') || combinedOutput.includes('Authorization successful')) {
-            resolve({ 
-              success: true, 
-              message: 'Login appears successful.', 
-              email: 'Unknown', 
-              stdout, 
-              stderr 
-            });
+            resolve({ success: true, message: 'Login appears successful.', email: 'Unknown', stdout, stderr });
           } else {
-            resolve({ 
-              success: false, 
-              message: 'Login may have failed. Please complete authentication and try again.', 
-              stdout, 
-              stderr 
-            });
+            resolve({ success: false, message: 'Login may have failed. Please complete authentication and try again.', stdout, stderr });
           }
         }
       });
@@ -688,7 +725,6 @@ ipcMain.handle('clasp:login', async () => {
         resolve({ success: false, error: error.message, stdout, stderr });
       });
 
-      // Timeout after 2 minutes
       setTimeout(async () => {
         if (resolved) return;
         resolved = true;
@@ -696,10 +732,7 @@ ipcMain.handle('clasp:login', async () => {
         resolve({
           success: loginStatus.loggedIn,
           message: loginStatus.loggedIn ? 'Login successful!' : 'Login timed out.',
-          email: loginStatus.email,
-          stdout, 
-          stderr, 
-          timedOut: true
+          email: loginStatus.email, stdout, stderr, timedOut: true
         });
       }, 120000);
     });
@@ -708,24 +741,16 @@ ipcMain.handle('clasp:login', async () => {
   }
 });
 
-// Logout
 ipcMain.handle('clasp:logout', async () => {
   try {
-    try { 
-      await executeCommand('clasp logout'); 
-    } catch (e) { 
-      console.log('[LOGOUT] clasp logout result:', e); 
-    }
-    if (fs.existsSync(CONFIG.clasprcPath)) {
-      fs.unlinkSync(CONFIG.clasprcPath);
-    }
+    try { await executeCommand('clasp logout'); } catch (e) { console.log('[LOGOUT] clasp logout result:', e); }
+    if (fs.existsSync(CONFIG.clasprcPath)) fs.unlinkSync(CONFIG.clasprcPath);
     return { success: true };
   } catch (error) {
     return { success: false, error: error.message };
   }
 });
 
-// List projects
 ipcMain.handle('clasp:listProjects', async () => {
   try {
     const result = await executeCommand('clasp list', { timeout: 60000 });
@@ -736,56 +761,44 @@ ipcMain.handle('clasp:listProjects', async () => {
   }
 });
 
-// Validate script ID
 ipcMain.handle('clasp:validateScriptId', async (event, input) => {
   const scriptId = extractScriptId(input);
-  if (scriptId) {
-    return { success: true, scriptId, input };
-  }
+  if (scriptId) return { success: true, scriptId, input };
   return { success: false, error: 'Could not extract valid Script ID from input' };
 });
 
-// Get project name by script ID
 ipcMain.handle('clasp:getProjectName', async (event, scriptId) => {
   try {
     const result = await executeCommand('clasp list', { timeout: 30000 });
     const projects = parseClaspList(result.stdout);
     const project = projects.find(p => p.id === scriptId);
-    
-    if (project) {
-      return { success: true, name: project.name, found: true };
-    }
+    if (project) return { success: true, name: project.name, found: true };
     return { success: true, name: null, found: false };
   } catch (error) {
     return { success: false, error: error.message };
   }
 });
 
-// Dialog handlers
+// ============================================================================
+// IPC HANDLERS - DIALOGS
+// ============================================================================
+
 ipcMain.handle('dialog:selectDirectory', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openDirectory', 'createDirectory'],
     title: 'Select Backup Directory'
   });
-
-  if (result.canceled || result.filePaths.length === 0) {
-    return { success: false, canceled: true };
-  }
-
+  if (result.canceled || result.filePaths.length === 0) return { success: false, canceled: true };
   return { success: true, path: result.filePaths[0] };
 });
 
-// Select folder for push (with validation)
 ipcMain.handle('dialog:selectFolderForPush', async () => {
   const result = await dialog.showOpenDialog(mainWindow, {
     properties: ['openDirectory'],
     title: 'Select Project Folder with .clasp.json'
   });
-
-  if (result.canceled || result.filePaths.length === 0) {
-    return { success: false, canceled: true };
-  }
-
+  if (result.canceled || result.filePaths.length === 0) return { success: false, canceled: true };
+  
   const folderPath = result.filePaths[0];
   const claspJsonPath = path.join(folderPath, '.clasp.json');
   
@@ -795,30 +808,22 @@ ipcMain.handle('dialog:selectFolderForPush', async () => {
 
   try {
     const claspConfig = JSON.parse(fs.readFileSync(claspJsonPath, 'utf-8'));
-    
-    if (!claspConfig.scriptId) {
-      return { success: false, error: 'Invalid .clasp.json: missing scriptId' };
-    }
-
-    return {
-      success: true,
-      path: folderPath,
-      scriptId: claspConfig.scriptId,
-      config: claspConfig
-    };
+    if (!claspConfig.scriptId) return { success: false, error: 'Invalid .clasp.json: missing scriptId' };
+    return { success: true, path: folderPath, scriptId: claspConfig.scriptId, config: claspConfig };
   } catch (error) {
     return { success: false, error: `Failed to read .clasp.json: ${error.message}` };
   }
 });
 
-// Push project to Apps Script
+// ============================================================================
+// IPC HANDLERS - PUSH/DOWNLOAD
+// ============================================================================
+
 ipcMain.handle('clasp:pushProject', async (event, { folderPath }) => {
   console.log(`[PUSH] Starting push from: ${folderPath}`);
-  
   const steps = [];
   
   try {
-    // Step 1: Validate folder
     steps.push({ step: 'Validating folder', status: 'running' });
     event.sender.send('push:progress', { steps, current: 0 });
 
@@ -837,67 +842,38 @@ ipcMain.handle('clasp:pushProject', async (event, { folderPath }) => {
     steps[0].status = 'complete';
     event.sender.send('push:progress', { steps, current: 1 });
 
-    // Step 2: Push to Apps Script
     steps.push({ step: 'Pushing to Apps Script', status: 'running' });
     event.sender.send('push:progress', { steps, current: 1 });
 
-    const pushResult = await executeCommand('clasp push', {
-      cwd: folderPath,
-      timeout: 120000
-    });
-
-    // Check for errors in output
+    const pushResult = await executeCommand('clasp push', { cwd: folderPath, timeout: 120000 });
     const combinedOutput = (pushResult.stdout || '') + (pushResult.stderr || '');
+    
     if (combinedOutput.toLowerCase().includes('error') && !combinedOutput.includes('Pushed')) {
       steps[1].status = 'error';
-      return {
-        success: false,
-        error: combinedOutput,
-        steps,
-        stdout: pushResult.stdout,
-        stderr: pushResult.stderr
-      };
+      return { success: false, error: combinedOutput, steps, stdout: pushResult.stdout, stderr: pushResult.stderr };
     }
 
     steps[1].status = 'complete';
     event.sender.send('push:progress', { steps, current: 2 });
 
-    // Step 3: Verify push
     steps.push({ step: 'Verifying', status: 'running' });
     event.sender.send('push:progress', { steps, current: 2 });
 
-    // Count pushed files
     const files = fs.readdirSync(folderPath);
     const codeFiles = files.filter(f => ['.js', '.gs', '.html', '.json'].includes(path.extname(f).toLowerCase()));
 
     steps[2].status = 'complete';
     event.sender.send('push:progress', { steps, current: 3 });
 
-    return {
-      success: true,
-      scriptId: claspConfig.scriptId,
-      filesPushed: codeFiles.length,
-      files: codeFiles,
-      stdout: pushResult.stdout,
-      stderr: pushResult.stderr,
-      steps
-    };
-
+    return { success: true, scriptId: claspConfig.scriptId, filesPushed: codeFiles.length, files: codeFiles, stdout: pushResult.stdout, stderr: pushResult.stderr, steps };
   } catch (error) {
     console.log('[PUSH] Error:', error);
     const currentStep = steps.findIndex(s => s.status === 'running');
     if (currentStep >= 0) steps[currentStep].status = 'error';
-    
-    return {
-      success: false,
-      error: error.message || error.error,
-      stderr: error.stderr,
-      steps
-    };
+    return { success: false, error: error.message || error.error, stderr: error.stderr, steps };
   }
 });
 
-// Download project
 ipcMain.handle('clasp:downloadProject', async (event, { projectId, projectName, backupDir }) => {
   const sanitizedName = sanitizeFolderName(projectName);
   const projectDir = path.join(backupDir, sanitizedName);
@@ -906,32 +882,25 @@ ipcMain.handle('clasp:downloadProject', async (event, { projectId, projectName, 
   console.log(`[DOWNLOAD] Starting download for ${projectName} (${projectId})`);
 
   try {
-    // Step 1: Prepare directory
     steps.push({ step: 'Preparing directory', status: 'running' });
     event.sender.send('download:progress', { steps, current: 0 });
 
-    if (fs.existsSync(projectDir)) {
-      cleanDirectory(projectDir);
-    } else {
-      fs.mkdirSync(projectDir, { recursive: true });
-    }
+    if (fs.existsSync(projectDir)) cleanDirectory(projectDir);
+    else fs.mkdirSync(projectDir, { recursive: true });
 
     steps[0].status = 'complete';
     event.sender.send('download:progress', { steps, current: 1 });
 
-    // Step 2: Clone/Download
     steps.push({ step: 'Downloading project files', status: 'running' });
     event.sender.send('download:progress', { steps, current: 1 });
 
     const cloneResult = await cloneProject(projectId, projectDir);
-
     if (!cloneResult.success) {
       steps[1].status = 'error';
       return { success: false, error: cloneResult.error, projectDir, steps };
     }
 
     const codeFilesCount = cloneResult.codeFiles?.length || 0;
-
     if (codeFilesCount === 0) {
       steps[1].status = 'error';
       return { success: false, error: 'No code files were downloaded.', projectDir, steps };
@@ -940,39 +909,21 @@ ipcMain.handle('clasp:downloadProject', async (event, { projectId, projectName, 
     steps[1].status = 'complete';
     event.sender.send('download:progress', { steps, current: 2 });
 
-    // Step 3: Merge files (now as Markdown)
     steps.push({ step: 'Creating merged Markdown file', status: 'running' });
     event.sender.send('download:progress', { steps, current: 2 });
 
     const mergeResult = await mergeProjectFiles(projectDir, projectName);
-
     steps[2].status = 'complete';
     event.sender.send('download:progress', { steps, current: 3 });
 
-    // Step 4: Finalize
     steps.push({ step: 'Finalizing', status: 'running' });
     event.sender.send('download:progress', { steps, current: 3 });
 
-    createProjectInfoFile(projectDir, {
-      id: projectId,
-      name: projectName,
-      originalName: projectName,
-      filesDownloaded: cloneResult.files.length,
-      codeFilesCount
-    });
-
+    createProjectInfoFile(projectDir, { id: projectId, name: projectName, originalName: projectName, filesDownloaded: cloneResult.files.length, codeFilesCount });
     steps[3].status = 'complete';
     event.sender.send('download:progress', { steps, current: 4 });
 
-    return {
-      success: true,
-      projectDir,
-      files: fs.readdirSync(projectDir),
-      codeFiles: cloneResult.codeFiles,
-      mergeResult,
-      message: `Successfully downloaded "${projectName}" (${codeFilesCount} code files)`
-    };
-
+    return { success: true, projectDir, files: fs.readdirSync(projectDir), codeFiles: cloneResult.codeFiles, mergeResult, message: `Successfully downloaded "${projectName}" (${codeFilesCount} code files)` };
   } catch (error) {
     console.log('[DOWNLOAD] Error:', error);
     const currentStep = steps.findIndex(s => s.status === 'running');
@@ -981,10 +932,8 @@ ipcMain.handle('clasp:downloadProject', async (event, { projectId, projectName, 
   }
 });
 
-// Batch download
 ipcMain.handle('clasp:batchDownload', async (event, { projects, backupDir }) => {
   const results = [];
-
   for (let i = 0; i < projects.length; i++) {
     const project = projects[i];
     event.sender.send('batch:progress', { current: i, total: projects.length, projectName: project.name });
@@ -997,7 +946,6 @@ ipcMain.handle('clasp:batchDownload', async (event, { projects, backupDir }) => 
       else fs.mkdirSync(projectDir, { recursive: true });
 
       const cloneResult = await cloneProject(project.id, projectDir);
-      
       if (!cloneResult.success) {
         results.push({ project: project.name, success: false, error: cloneResult.error });
         continue;
@@ -1005,22 +953,129 @@ ipcMain.handle('clasp:batchDownload', async (event, { projects, backupDir }) => 
 
       await mergeProjectFiles(projectDir, project.name);
       createProjectInfoFile(projectDir, { id: project.id, name: project.name });
-
       results.push({ project: project.name, success: true, projectDir, files: fs.readdirSync(projectDir) });
     } catch (error) {
       results.push({ project: project.name, success: false, error: error.message });
     }
   }
 
-  return {
-    success: true,
-    results,
-    totalDownloaded: results.filter(r => r.success).length,
-    totalFailed: results.filter(r => !r.success).length
-  };
+  return { success: true, results, totalDownloaded: results.filter(r => r.success).length, totalFailed: results.filter(r => !r.success).length };
 });
 
-// Open folder
+// ============================================================================
+// IPC HANDLERS - GITHUB
+// ============================================================================
+
+ipcMain.handle('github:validateToken', async (event, token) => {
+  try {
+    const user = await validateGithubToken(token);
+    return { success: true, user };
+  } catch (error) {
+    await reportError('Electron', 'github:validateToken', error.message, null);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('github:listRepos', async (event, { token, page, perPage }) => {
+  try {
+    const repos = await listGithubRepos(token, { page, perPage });
+    return { success: true, repos };
+  } catch (error) {
+    await reportError('Electron', 'github:listRepos', error.message, null);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('github:listBranches', async (event, { token, owner, repo }) => {
+  try {
+    const branches = await listGithubBranches(token, owner, repo);
+    return { success: true, branches };
+  } catch (error) {
+    await reportError('Electron', 'github:listBranches', error.message, null);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('github:createRepo', async (event, { token, name, description, isPrivate }) => {
+  try {
+    const repo = await createGithubRepo(token, { name, description, isPrivate });
+    return { success: true, repo };
+  } catch (error) {
+    await reportError('Electron', 'github:createRepo', error.message, null);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('github:createBranch', async (event, { token, owner, repo, newBranch, fromBranch }) => {
+  try {
+    const branch = await createGithubBranch(token, owner, repo, newBranch, fromBranch);
+    return { success: true, branch };
+  } catch (error) {
+    await reportError('Electron', 'github:createBranch', error.message, null);
+    return { success: false, error: error.message };
+  }
+});
+
+ipcMain.handle('github:push', async (event, { token, owner, repo, branch, folderPath, commitMessage, userEmail }) => {
+  console.log(`[GITHUB PUSH] ${owner}/${repo}@${branch} from ${folderPath}`);
+  const steps = [];
+  
+  try {
+    steps.push({ step: 'Reading local files', status: 'running' });
+    event.sender.send('github:progress', { steps, current: 0 });
+
+    steps[0].status = 'complete';
+    steps.push({ step: 'Creating blobs on GitHub', status: 'running' });
+    event.sender.send('github:progress', { steps, current: 1 });
+
+    const result = await pushToGithub(token, { owner, repo, branch, folderPath, commitMessage });
+
+    steps[1].status = 'complete';
+    steps.push({ step: 'Push complete', status: 'complete' });
+    event.sender.send('github:progress', { steps, current: 3 });
+
+    return { success: true, ...result, steps };
+  } catch (error) {
+    console.log('[GITHUB PUSH] Error:', error);
+    await reportError('Electron', 'github:push', error.message, userEmail);
+    const currentStep = steps.findIndex(s => s.status === 'running');
+    if (currentStep >= 0) steps[currentStep].status = 'error';
+    return { success: false, error: error.message, steps };
+  }
+});
+
+ipcMain.handle('github:pull', async (event, { token, owner, repo, branch, targetFolder, projectName, userEmail }) => {
+  console.log(`[GITHUB PULL] ${owner}/${repo}@${branch} to ${targetFolder}`);
+  const steps = [];
+  
+  try {
+    steps.push({ step: 'Fetching repository tree', status: 'running' });
+    event.sender.send('github:progress', { steps, current: 0 });
+
+    steps[0].status = 'complete';
+    steps.push({ step: 'Downloading files', status: 'running' });
+    event.sender.send('github:progress', { steps, current: 1 });
+
+    const result = await pullFromGithub(token, { owner, repo, branch, targetFolder, projectName });
+
+    steps[1].status = 'complete';
+    steps.push({ step: 'Pull complete', status: 'complete' });
+    event.sender.send('github:progress', { steps, current: 3 });
+
+    return { success: true, ...result, steps };
+  } catch (error) {
+    console.log('[GITHUB PULL] Error:', error);
+    await reportError('Electron', 'github:pull', error.message, userEmail);
+    const currentStep = steps.findIndex(s => s.status === 'running');
+    if (currentStep >= 0) steps[currentStep].status = 'error';
+    return { success: false, error: error.message, steps };
+  }
+});
+
+// ============================================================================
+// IPC HANDLERS - SYSTEM MISC
+// ============================================================================
+
 ipcMain.handle('system:openFolder', async (event, folderPath) => {
   try {
     await shell.openPath(folderPath);
@@ -1030,7 +1085,6 @@ ipcMain.handle('system:openFolder', async (event, folderPath) => {
   }
 });
 
-// Open URL
 ipcMain.handle('system:openExternal', async (event, url) => {
   try {
     await shell.openExternal(url);
@@ -1040,7 +1094,6 @@ ipcMain.handle('system:openExternal', async (event, url) => {
   }
 });
 
-// App info
 ipcMain.handle('app:getInfo', () => {
   return {
     version: app.getVersion(),
