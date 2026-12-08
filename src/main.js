@@ -29,15 +29,6 @@ protocol.registerSchemesAsPrivileged([
   }
 ]);
 
-// Fix PATH issues on macOS/Linux when launched from GUI
-let fixPath;
-try {
-  fixPath = require('fix-path');
-  fixPath();
-} catch (e) {
-  console.log('fix-path not available, continuing with system PATH');
-}
-
 // GitHub API
 let Octokit;
 try {
@@ -57,7 +48,6 @@ const CONFIG = {
   supportedExtensions: ['.js', '.gs', '.ts', '.html', '.css', '.json'],
   mergeExtensions: ['.js', '.gs'],
   githubIgnoredFiles: ['_claspui_info.json', '.clasp.json'],
-  webhookUrl: 'https://script.google.com/macros/s/AKfycby3xcnDBy_LdcdDOo7LfJcAZdzF55y5NLyf1E85Ya1QCZE6HQcgWEUijPtOE-BCS1WD/exec',
   windowConfig: {
     width: 1200,
     height: 800,
@@ -65,30 +55,6 @@ const CONFIG = {
     minHeight: 600
   }
 };
-
-// ============================================================================
-// ERROR REPORTING
-// ============================================================================
-
-/**
- * Report errors to the centralized webhook
- * @param {string} platform - 'Electron' or 'Extension'
- * @param {string} action - The action that failed
- * @param {string} message - Error message
- * @param {string} userEmail - User email context
- */
-async function reportError(platform, action, message, userEmail) {
-  try {
-    await fetch(CONFIG.webhookUrl, {
-      method: 'POST',
-      body: JSON.stringify({ platform, action, message, user: userEmail || 'N/A' }),
-      headers: { 'Content-Type': 'application/json' }
-    });
-    console.log(`[WEBHOOK] Error reported: ${action}`);
-  } catch (e) {
-    console.error('[WEBHOOK] Failed to send error report:', e.message);
-  }
-}
 
 // ============================================================================
 // SETTINGS PERSISTENCE
@@ -116,6 +82,7 @@ function saveSettings(settings) {
 }
 
 let appSettings = loadSettings();
+let claspMajorVersion;
 
 // ============================================================================
 // WINDOW MANAGEMENT
@@ -139,7 +106,7 @@ function createWindow() {
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     frame: process.platform !== 'darwin',
     show: false,
-    icon: path.join(__dirname, '..', 'assets', 'icon.png')
+    icon: path.join(__dirname, 'brand', 'icon.png')
   });
 
   mainWindow.loadURL('app://claspui/index.html');
@@ -153,11 +120,22 @@ function createWindow() {
   }
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
+  if (process.platform !== 'win32') {
+    try {
+      const { default: fixPath } = await import('fix-path');
+      fixPath();
+    } catch (error) {
+      console.warn('Could not load the shell PATH:', error.message);
+    }
+  }
   protocol.handle('app', (request) => {
     const url = new URL(request.url);
     const relativePath = decodeURIComponent(url.pathname);
-    const filePath = path.join(__dirname, relativePath);
+    const filePath = path.resolve(__dirname, '.' + relativePath);
+    if (url.hostname !== 'claspui' || !filePath.startsWith(__dirname + path.sep)) {
+      return new Response('Not found', { status: 404 });
+    }
     return net.fetch(pathToFileURL(filePath).toString());
   });
 
@@ -191,12 +169,14 @@ function executeCommand(command, options = {}) {
     console.log(`[EXEC] CWD: ${execOptions.cwd}`);
 
     exec(command, execOptions, (error, stdout, stderr) => {
-      console.log(`[EXEC] stdout: ${stdout}`);
-      console.log(`[EXEC] stderr: ${stderr}`);
+      if (!options.quiet) {
+        console.log(`[EXEC] stdout: ${stdout}`);
+        console.log(`[EXEC] stderr: ${stderr}`);
+      }
       
       if (error) {
         console.log(`[EXEC] Error: ${error.message}`);
-        reject({ success: false, error: error.message, stderr, stdout, code: error.code });
+        reject({ success: false, error: error.message, stderr, stdout, code: error.code, killed: error.killed });
       } else {
         resolve({ success: true, stdout, stderr });
       }
@@ -206,54 +186,43 @@ function executeCommand(command, options = {}) {
 
 async function checkClaspInstalled() {
   try {
-    const result = await executeCommand('clasp --version');
-    return { installed: true, version: result.stdout.trim() };
+    const result = await executeCommand('clasp --version', { timeout: 10000, quiet: true });
+    const version = result.stdout.trim();
+    claspMajorVersion = Number.parseInt(version, 10);
+    return { installed: true, version };
   } catch (error) {
     return { installed: false, version: null, error: error.error };
   }
 }
 
-async function checkLoginStatus() {
-  console.log('[LOGIN CHECK] Starting login status check...');
-  
-  try {
-    if (fs.existsSync(CONFIG.clasprcPath)) {
-      const content = fs.readFileSync(CONFIG.clasprcPath, 'utf-8');
-      const clasprc = JSON.parse(content);
-      
-      if (clasprc.token && clasprc.token.access_token) {
-        return { loggedIn: true, email: clasprc.token.email || clasprc.token.id_token_email || 'Unknown' };
-      }
-      if (clasprc.oauth2Client && clasprc.oauth2Client.credentials && clasprc.oauth2Client.credentials.access_token) {
-        return { loggedIn: true, email: clasprc.oauth2Client.credentials.email || 'Unknown' };
-      }
-      if (clasprc.access_token) {
-        return { loggedIn: true, email: clasprc.email || 'Unknown' };
-      }
+async function checkLoginStatus(version) {
+  if (Number.parseInt(version, 10) >= 3) {
+    try {
+      const { stdout } = await executeCommand('clasp show-authorized-user --json', { timeout: 15000, quiet: true });
+      const status = JSON.parse(stdout);
+      return { loggedIn: status.loggedIn === true, email: status.loggedIn ? status.email || 'Authenticated' : null };
+    } catch {
+      return { loggedIn: false, email: null };
     }
-  } catch (error) {
-    console.log('[LOGIN CHECK] Error reading .clasprc.json:', error.message);
   }
 
   try {
-    const result = await executeCommand('clasp login --status', { timeout: 10000 });
-    const output = result.stdout + result.stderr;
-    const loggedInMatch = output.match(/You are logged in as\s+([^\s]+)/i);
-    if (loggedInMatch) return { loggedIn: true, email: loggedInMatch[1] };
-  } catch (error) {
-    console.log('[LOGIN CHECK] clasp login --status failed:', error);
+    const { stdout, stderr } = await executeCommand('clasp login --status', { timeout: 15000, quiet: true });
+    const email = (stdout + stderr).match(/You are logged in as\s+(\S+)/i)?.[1];
+    return { loggedIn: Boolean(email), email: email || null };
+  } catch {
+    return { loggedIn: false, email: null };
   }
+}
 
-  try {
-    const result = await executeCommand('clasp list', { timeout: 15000 });
-    if (result.stdout && !result.stdout.includes('not logged in')) {
-      return { loggedIn: true, email: 'Authenticated' };
-    }
-  } catch (error) {
-    console.log('[LOGIN CHECK] clasp list failed:', error);
-  }
-
-  return { loggedIn: false, email: null };
+async function listClaspProjects(timeout) {
+  const majorVersion = claspMajorVersion ?? Number.parseInt((await checkClaspInstalled()).version, 10);
+  const json = majorVersion >= 3;
+  const { stdout } = await executeCommand(json ? 'clasp list --json' : 'clasp list', { timeout, quiet: true });
+  const projects = json ? JSON.parse(stdout).map(({ id, name }) => ({
+    id, name, url: 'https://script.google.com/d/' + id + '/edit'
+  })) : parseClaspList(stdout);
+  return { projects, stdout };
 }
 
 function parseClaspList(rawOutput) {
@@ -370,6 +339,9 @@ function createProjectInfoFile(projectDir, projectInfo) {
 }
 
 async function cloneProject(projectId, projectDir) {
+  if (typeof projectId !== 'string' || !/^[A-Za-z0-9_-]+$/.test(projectId)) {
+    throw new Error('Invalid Apps Script project ID.');
+  }
   if (fs.existsSync(projectDir)) {
     cleanDirectory(projectDir);
   } else {
@@ -618,7 +590,6 @@ async function pullFromGithub(token, { owner, repo, branch, targetFolder, projec
   try {
     mergeResult = await mergeProjectFiles(targetFolder, projectName || repo);
   } catch (mergeError) {
-    await reportError('Electron', 'markdown:merge', mergeError.message, null);
     console.warn('[GITHUB PULL] Markdown merge failed, but pull succeeded.', mergeError);
     mergeResult = { success: false, error: mergeError.message };
   }
@@ -637,7 +608,9 @@ async function pullFromGithub(token, { owner, repo, branch, targetFolder, projec
 
 ipcMain.handle('system:checkStatus', async () => {
   const claspStatus = await checkClaspInstalled();
-  const loginStatus = await checkLoginStatus();
+  const loginStatus = claspStatus.installed
+    ? await checkLoginStatus(claspStatus.version)
+    : { loggedIn: false, email: null };
   return {
     clasp: claspStatus,
     login: loginStatus,
@@ -645,31 +618,49 @@ ipcMain.handle('system:checkStatus', async () => {
   };
 });
 
-ipcMain.handle('clasp:install', async () => {
-  console.log('[INSTALL] Starting automatic clasp installation...');
-  try {
-    try {
-      await executeCommand('npm --version');
-    } catch (npmError) {
-      return { success: false, error: 'NPM not found. Please install Node.js first.' };
-    }
+let setupOperation;
 
-    const installCommand = process.platform === 'win32'
-      ? 'npm install -g @google/clasp'
-      : 'sudo npm install -g @google/clasp';
-    
-    const result = await executeCommand(installCommand, { timeout: 180000 });
-    const verifyResult = await checkClaspInstalled();
-    
-    if (verifyResult.installed) {
-      return { success: true, version: verifyResult.version, message: `Successfully installed clasp ${verifyResult.version}` };
-    } else {
-      return { success: false, error: 'Installation completed but clasp not detected. Try restarting.', stdout: result.stdout, stderr: result.stderr };
-    }
-  } catch (error) {
-    return { success: false, error: error.error || error.message || 'Installation failed', stderr: error.stderr, suggestion: 'Please install manually: npm install -g @google/clasp' };
+async function runSetup(event, operation, work) {
+  if (setupOperation) return { success: false, error: 'Another setup action is still running.' };
+  setupOperation = operation;
+  const report = message => {
+    if (!event.sender.isDestroyed()) event.sender.send('setup:progress', { operation, message });
+  };
+  try {
+    return await work(report);
+  } finally {
+    setupOperation = undefined;
   }
-});
+}
+
+ipcMain.handle('clasp:install', event => runSetup(event, 'install', async report => {
+  report('Checking Node.js and npm...');
+  try {
+    const { stdout } = await executeCommand('node --version', { timeout: 10000, quiet: true });
+    if (Number.parseInt(stdout.trim().replace(/^v/, ''), 10) < 20) {
+      return { success: false, error: 'Install Node.js 20 or newer, restart ClaspUI, and try again.' };
+    }
+    await executeCommand('npm --version', { timeout: 10000, quiet: true });
+  } catch {
+    return { success: false, error: 'Node.js or npm was not found. Install Node.js, restart ClaspUI, and try again.' };
+  }
+
+  try {
+    report('Installing clasp with npm...');
+    await executeCommand('npm install -g @google/clasp@3', { timeout: 180000, quiet: true });
+    report('Verifying the installed clasp version...');
+    const clasp = await checkClaspInstalled();
+    if (clasp.installed) return { success: true, version: clasp.version };
+    return { success: false, error: 'npm finished. Restart ClaspUI so it can pick up the updated PATH, then check again.' };
+  } catch (error) {
+    const detail = error.stderr || '';
+    if (error.killed) return { success: false, error: 'Installation timed out. Check your network and try again.' };
+    if (/EACCES|EPERM/i.test(detail)) {
+      return { success: false, error: 'npm cannot write to its global install directory. Use the manual guide to set a user-writable npm prefix, then check again.' };
+    }
+    return { success: false, error: detail.trim().split('\n').slice(0, 3).join('\n') || error.error || 'npm could not install clasp.' };
+  }
+}));
 
 // ============================================================================
 // IPC HANDLERS - SETTINGS
@@ -705,70 +696,31 @@ ipcMain.handle('settings:setGithubToken', async (event, token) => {
 // IPC HANDLERS - CLASP
 // ============================================================================
 
-ipcMain.handle('clasp:login', async () => {
-  console.log('[LOGIN] Starting login process...');
+ipcMain.handle('clasp:login', event => runSetup(event, 'login', async report => {
+  report('Checking the current clasp session...');
+  const clasp = await checkClaspInstalled();
+  if (!clasp.installed) return { success: false, error: 'Install clasp first, then sign in.' };
+
+  let status = await checkLoginStatus(clasp.version);
+  if (status.loggedIn) return { success: true, email: status.email };
+
+  report('Complete Google sign-in in your browser...');
   try {
-    const currentStatus = await checkLoginStatus();
-    if (currentStatus.loggedIn) {
-      return { success: true, message: `Already logged in as ${currentStatus.email}`, email: currentStatus.email, alreadyLoggedIn: true };
-    }
-
-    return new Promise((resolve) => {
-      let stdout = '';
-      let stderr = '';
-      let resolved = false;
-
-      const loginProcess = exec('clasp login', { timeout: 180000, shell: true, windowsHide: true });
-
-      loginProcess.stdout.on('data', (data) => {
-        stdout += data.toString();
-        console.log('[LOGIN] stdout:', data.toString());
-      });
-
-      loginProcess.stderr.on('data', (data) => {
-        stderr += data.toString();
-        console.log('[LOGIN] stderr:', data.toString());
-      });
-
-      loginProcess.on('close', async (code) => {
-        if (resolved) return;
-        resolved = true;
-        await new Promise(r => setTimeout(r, 2000));
-        const loginStatus = await checkLoginStatus();
-
-        if (loginStatus.loggedIn) {
-          resolve({ success: true, message: 'Login successful!', email: loginStatus.email, stdout, stderr });
-        } else {
-          const combinedOutput = stdout + stderr;
-          if (combinedOutput.includes('You are logged in') || combinedOutput.includes('Authorization successful')) {
-            resolve({ success: true, message: 'Login appears successful.', email: 'Unknown', stdout, stderr });
-          } else {
-            resolve({ success: false, message: 'Login may have failed. Please complete authentication and try again.', stdout, stderr });
-          }
-        }
-      });
-
-      loginProcess.on('error', (error) => {
-        if (resolved) return;
-        resolved = true;
-        resolve({ success: false, error: error.message, stdout, stderr });
-      });
-
-      setTimeout(async () => {
-        if (resolved) return;
-        resolved = true;
-        const loginStatus = await checkLoginStatus();
-        resolve({
-          success: loginStatus.loggedIn,
-          message: loginStatus.loggedIn ? 'Login successful!' : 'Login timed out.',
-          email: loginStatus.email, stdout, stderr, timedOut: true
-        });
-      }, 120000);
-    });
+    await executeCommand('clasp login', { timeout: 180000, quiet: true });
   } catch (error) {
-    return { success: false, error: error.message };
+    return {
+      success: false,
+      error: error.killed ? 'Google sign-in timed out. Close the old sign-in tab and try again.'
+        : 'Google sign-in was not completed. Return to your browser or try again.'
+    };
   }
-});
+
+  report('Verifying the Google session...');
+  status = await checkLoginStatus(clasp.version);
+  return status.loggedIn
+    ? { success: true, email: status.email }
+    : { success: false, error: 'clasp finished without a verified session. Try signing in again.' };
+}));
 
 ipcMain.handle('clasp:logout', async () => {
   try {
@@ -782,9 +734,8 @@ ipcMain.handle('clasp:logout', async () => {
 
 ipcMain.handle('clasp:listProjects', async () => {
   try {
-    const result = await executeCommand('clasp list', { timeout: 60000 });
-    const projects = parseClaspList(result.stdout);
-    return { success: true, projects, count: projects.length, raw: result.stdout };
+    const { projects, stdout } = await listClaspProjects(60000);
+    return { success: true, projects, count: projects.length, raw: stdout };
   } catch (error) {
     return { success: false, error: error.error || error.message, projects: [] };
   }
@@ -798,8 +749,7 @@ ipcMain.handle('clasp:validateScriptId', async (event, input) => {
 
 ipcMain.handle('clasp:getProjectName', async (event, scriptId) => {
   try {
-    const result = await executeCommand('clasp list', { timeout: 30000 });
-    const projects = parseClaspList(result.stdout);
+    const { projects } = await listClaspProjects(30000);
     const project = projects.find(p => p.id === scriptId);
     if (project) return { success: true, name: project.name, found: true };
     return { success: true, name: null, found: false };
@@ -1000,7 +950,6 @@ ipcMain.handle('github:validateToken', async (event, token) => {
     const user = await validateGithubToken(token);
     return { success: true, user };
   } catch (error) {
-    await reportError('Electron', 'github:validateToken', error.message, null);
     return { success: false, error: error.message };
   }
 });
@@ -1010,7 +959,6 @@ ipcMain.handle('github:listRepos', async (event, { token, page, perPage }) => {
     const repos = await listGithubRepos(token, { page, perPage });
     return { success: true, repos };
   } catch (error) {
-    await reportError('Electron', 'github:listRepos', error.message, null);
     return { success: false, error: error.message };
   }
 });
@@ -1020,7 +968,6 @@ ipcMain.handle('github:listBranches', async (event, { token, owner, repo }) => {
     const branches = await listGithubBranches(token, owner, repo);
     return { success: true, branches };
   } catch (error) {
-    await reportError('Electron', 'github:listBranches', error.message, null);
     return { success: false, error: error.message };
   }
 });
@@ -1030,7 +977,6 @@ ipcMain.handle('github:createRepo', async (event, { token, name, description, is
     const repo = await createGithubRepo(token, { name, description, isPrivate });
     return { success: true, repo };
   } catch (error) {
-    await reportError('Electron', 'github:createRepo', error.message, null);
     return { success: false, error: error.message };
   }
 });
@@ -1040,7 +986,6 @@ ipcMain.handle('github:createBranch', async (event, { token, owner, repo, newBra
     const branch = await createGithubBranch(token, owner, repo, newBranch, fromBranch);
     return { success: true, branch };
   } catch (error) {
-    await reportError('Electron', 'github:createBranch', error.message, null);
     return { success: false, error: error.message };
   }
 });
@@ -1066,7 +1011,6 @@ ipcMain.handle('github:push', async (event, { token, owner, repo, branch, folder
     return { success: true, ...result, steps };
   } catch (error) {
     console.log('[GITHUB PUSH] Error:', error);
-    await reportError('Electron', 'github:push', error.message, userEmail);
     const currentStep = steps.findIndex(s => s.status === 'running');
     if (currentStep >= 0) steps[currentStep].status = 'error';
     return { success: false, error: error.message, steps };
@@ -1094,7 +1038,6 @@ ipcMain.handle('github:pull', async (event, { token, owner, repo, branch, target
     return { success: true, ...result, steps };
   } catch (error) {
     console.log('[GITHUB PULL] Error:', error);
-    await reportError('Electron', 'github:pull', error.message, userEmail);
     const currentStep = steps.findIndex(s => s.status === 'running');
     if (currentStep >= 0) steps[currentStep].status = 'error';
     return { success: false, error: error.message, steps };
@@ -1116,7 +1059,9 @@ ipcMain.handle('system:openFolder', async (event, folderPath) => {
 
 ipcMain.handle('system:openExternal', async (event, url) => {
   try {
-    await shell.openExternal(url);
+    const destination = new URL(url);
+    if (destination.protocol !== 'https:') return { success: false, error: 'Only HTTPS links are supported.' };
+    await shell.openExternal(destination.href);
     return { success: true };
   } catch (error) {
     return { success: false, error: error.message };

@@ -1,0 +1,40 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ClaspUI setup</title>
+  <link rel="stylesheet" href="setup.css">
+  <script src="setup.js" defer></script>
+</head>
+<body>
+  <main>
+    <section aria-labelledby="google-heading">
+      <img src="icons/logo-white.svg" alt="" width="96" height="96">
+      <h1 id="google-heading">ClaspUI setup</h1>
+      <p>Connect Google to download, upload, and sync code from the Apps Script editor. The browser extension works directly with Google and does not require Node.js, the clasp CLI, or the desktop app.</p>
+      <button id="connect" type="button">Connect Google</button>
+      <progress id="progress" aria-label="Google sign-in in progress" hidden></progress>
+      <p id="status" role="status"></p>
+      <nav>
+        <a href="https://script.google.com/home" target="_blank" rel="noopener">Open Apps Script</a>
+        <a href="https://script.google.com/home/usersettings" target="_blank" rel="noopener">Apps Script API settings</a>
+        <a href="privacy.html">Privacy policy</a>
+      </nav>
+      <p class="hint">Enable the Google Apps Script API in your Apps Script settings if Google denies project access after sign-in.</p>
+    </section>
+    <section id="github" aria-labelledby="github-heading">
+      <h2 id="github-heading">GitHub sync</h2>
+      <p>For GitHub push and pull, use a token with Contents access to your selected repositories.</p>
+      <form id="github-form">
+        <label for="github-token">GitHub personal access token</label>
+        <input type="password" id="github-token" autocomplete="off" required>
+        <button type="submit">Connect GitHub</button>
+        <button type="button" id="github-disconnect" hidden>Disconnect</button>
+      </form>
+      <p id="github-status" role="status"></p>
+      <a href="https://github.com/settings/personal-access-tokens/new" target="_blank" rel="noopener">Create a GitHub token</a>
+    </section>
+  </main>
+</body>
+</html>

@@ -1,0 +1,79 @@
+"""Create unsigned Chrome and Firefox packages and Mozilla's source archive."""
+
+import argparse
+import json
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
+
+ROOT = Path(__file__).resolve().parent
+SOURCE = ROOT / "LATEST_claspUI-extension"
+FIREFOX_ID = "claspui@conversion-science"
+FIREFOX_CLIENT = "731507155155-76huo3pq8guma95nci873qh864erhqus.apps.googleusercontent.com"
+
+FILES = (
+    "background.js", "content.css", "content.js", "privacy.html", "setup.css", "setup.html", "setup.js",
+    "icons/icon16.png", "icons/icon48.png", "icons/icon128.png",
+    "icons/logo-black.svg", "icons/logo-white.svg",
+    "lib/prettier/LICENSE", "lib/prettier/standalone.js",
+    "lib/prettier/parser-babel.js", "lib/prettier/parser-html.js",
+    "lib/prettier/plugins/estree.js", "lib/prettier/plugins/postcss.js",
+)
+
+
+def write_zip(destination, files):
+    with ZipFile(destination, "w", compression=ZIP_DEFLATED) as archive:
+        for name, data in sorted(files.items()):
+            archive.writestr(ZipInfo(name, (1980, 1, 1, 0, 0, 0)), data, compress_type=ZIP_DEFLATED)
+
+
+def manifest_bytes(manifest):
+    return (json.dumps(manifest, indent=2) + "\n").encode()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, default=ROOT / "dist")
+    args = parser.parse_args()
+    args.output.mkdir(parents=True, exist_ok=True)
+
+    source_manifest = json.loads((SOURCE / "manifest.json").read_text(encoding="utf-8"))
+    files = {name: (SOURCE / name).read_bytes() for name in FILES}
+    version = source_manifest["version"]
+    chrome = {key: value for key, value in source_manifest.items() if key != "key"}
+    firefox = {key: value for key, value in chrome.items() if key not in {"oauth2", "minimum_chrome_version"}}
+    firefox["background"] = {"scripts": ["firefox-oauth.js", "background.js"]}
+    firefox["browser_specific_settings"] = {
+        "gecko": {
+            "id": FIREFOX_ID,
+            "strict_min_version": "140.0",
+            "data_collection_permissions": {
+                "required": ["authenticationInfo", "personallyIdentifyingInfo", "websiteContent"]
+            }
+        },
+        "gecko_android": {"strict_min_version": "142.0"}
+    }
+
+    prefix = "claspui-" + version
+    write_zip(args.output / (prefix + "-chrome.zip"), {**files, "manifest.json": manifest_bytes(chrome)})
+    write_zip(args.output / (prefix + "-firefox.zip"), {
+        **files, "manifest.json": manifest_bytes(firefox),
+        "firefox-oauth.js": ("globalThis.claspuiFirefoxClientId = " + json.dumps(FIREFOX_CLIENT) + ";\n").encode(),
+    })
+    source = {"LATEST_claspUI-extension/" + name: data for name, data in files.items()}
+    source["LATEST_claspUI-extension/manifest.json"] = manifest_bytes(source_manifest)
+    source["package-stores.py"] = Path(__file__).read_bytes()
+    source["BUILD.md"] = (
+        "# ClaspUI Firefox build\n\n"
+        "Run with Python 3.9+ from the source archive root:\n\n"
+        "    python package-stores.py\n\n"
+        "Upload the Firefox ZIP from dist/. The application JavaScript is plain source. "
+        "The packaged Prettier files are unmodified browser distributions from the official "
+        "prettier@3.10.1 npm package. parser-babel.js and parser-html.js correspond to "
+        "plugins/babel.js and plugins/html.js. See lib/prettier/LICENSE.\n"
+    ).encode()
+    write_zip(args.output / (prefix + "-firefox-source.zip"), source)
+    print(args.output.resolve())
+
+
+if __name__ == "__main__":
+    main()

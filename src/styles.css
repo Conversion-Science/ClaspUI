@@ -1642,3 +1642,8 @@ body {
   flex: 1;
   min-height: 0;
 }
+.app-logo img, .init-icon img { display: block; object-fit: contain; }
+.setup-progress { margin: var(--space-lg) auto 0; max-width: 320px; }
+.setup-progress progress { width: 100%; accent-color: var(--accent-primary); }
+.setup-progress p { margin-top: var(--space-sm); color: var(--text-secondary); }
+.setup-error { margin: var(--space-lg) auto 0; max-width: 400px; color: var(--error); white-space: pre-line; }

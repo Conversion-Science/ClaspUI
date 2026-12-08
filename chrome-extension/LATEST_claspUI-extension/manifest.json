@@ -1,0 +1,71 @@
+{
+  "manifest_version": 3,
+  "name": "ClaspUI Web Extension",
+  "description": "Download, upload, format, and sync Google Apps Script code with GitHub directly from the GAS editor.",
+  "version": "1.4.0",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAwkKjrXUSJoP7SlvyzWeNSBKty2G6lV+80Sihky9iwhTC86jCKz9ljI3BWtxp5T+6EcOv+z+UcETlJNk6IkeOucLQBLgwXbPcJv7LQL+ECU/vZU1jlBob2ABwqBc95mEGOhO7eDsXLLTWGnCbiN1GaflA0QL/tQSJ/MzPn/tauEoiBQqIQtkkZIJrnVGzMcIq+Gn5KO96Jz4lAyGXtDO1ckfQICjxZvrkudQI0TKiZ20CKo3pRfeY8n96FDWIWkG2w+pWAiA2f59iQMsR3uijhpn5rOI/qLcjrXTJbFXQX2vNcvsKOk0BaRulsVwlnUwHkNA6wyZNDfNI50QINNMJ9QIDAQAB",
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "permissions": [
+    "storage",
+    "identity",
+    "scripting",
+    "contextMenus"
+  ],
+  "host_permissions": [
+    "https://api.github.com/*",
+    "https://script.googleapis.com/*",
+    "https://script.google.com/*"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://script.google.com/*"
+      ],
+      "js": [
+        "lib/prettier/standalone.js",
+        "lib/prettier/parser-babel.js",
+        "lib/prettier/plugins/estree.js",
+        "lib/prettier/parser-html.js",
+        "lib/prettier/plugins/postcss.js",
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "oauth2": {
+    "client_id": "731507155155-prmi0cb1grsotlsbgb216fomkib14g64.apps.googleusercontent.com",
+    "scopes": [
+      "https://www.googleapis.com/auth/script.projects"
+    ]
+  },
+  "action": {
+    "default_title": "ClaspUI",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "web_accessible_resources": [
+    {
+      "resources": [
+        "icons/logo-black.svg",
+        "icons/logo-white.svg"
+      ],
+      "matches": [
+        "https://script.google.com/*"
+      ]
+    }
+  ],
+  "minimum_chrome_version": "116"
+}

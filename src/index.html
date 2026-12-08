@@ -16,14 +16,7 @@
   <div class="title-bar">
     <div class="title-bar-drag">
       <div class="app-logo">
-        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/>
-          <polyline points="14,2 14,8 20,8"/>
-          <path d="M8 13h2"/>
-          <path d="M8 17h2"/>
-          <path d="M14 13h2"/>
-          <path d="M14 17h2"/>
-        </svg>
+        <img src="brand/logo-white.svg" width="26" height="26" alt="">
         <span>ClaspUI</span>
       </div>
     </div>
@@ -39,18 +32,18 @@
     <section id="initScreen" class="screen init-screen">
       <div class="init-container">
         <div class="init-icon">
-          <svg width="64" height="64" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5">
-            <path d="M14.5 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7.5L14.5 2z"/>
-            <polyline points="14,2 14,8 20,8"/>
-            <circle cx="12" cy="15" r="3"/>
-            <path d="M12 12v-2"/>
-          </svg>
+          <img src="brand/logo-white.svg" width="80" height="80" alt="">
         </div>
         <h1>Welcome to ClaspUI</h1>
         <p class="init-description">A modern interface for managing your Google Apps Script projects</p>
         
         <div class="init-status" id="initStatus"></div>
         <div class="init-actions" id="initActions"></div>
+        <div class="setup-progress" id="setupProgress" hidden>
+          <progress aria-label="ClaspUI setup in progress"></progress>
+          <p id="setupProgressMessage" role="status"></p>
+        </div>
+        <p class="setup-error" id="setupError" role="alert" hidden></p>
       </div>
     </section>
 
@@ -392,13 +385,13 @@
               </div>
               
               <div class="github-token-row">
-                <input type="password" id="githubTokenInput" placeholder="ghp_xxxxxxxxxxxxxxxxxxxx" />
+                <input type="password" id="githubTokenInput" placeholder="Paste your GitHub token" />
                 <button id="githubConnectBtn" class="btn btn-primary">Connect</button>
                 <button id="githubDisconnectBtn" class="btn btn-secondary hidden">Disconnect</button>
               </div>
               
               <span class="github-token-hint">
-                Generate a PAT at <a href="#" id="githubTokenLink">github.com/settings/tokens</a> with <code>repo</code> scope.
+                Create a <a href="#" id="githubTokenLink">GitHub personal access token</a> with Contents access for your selected repositories.
               </span>
             </div>
 

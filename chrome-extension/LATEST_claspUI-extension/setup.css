@@ -1,0 +1,51 @@
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  min-height: 100vh;
+  display: grid;
+  place-items: center;
+  padding: 24px;
+  color: #edf3ff;
+  background: #0e1524;
+  font: 16px/1.55 system-ui, sans-serif;
+}
+main {
+  width: min(100%, 530px);
+  padding: clamp(24px, 6vw, 48px);
+  background: #192338;
+  border: 1px solid #384964;
+  border-radius: 20px;
+}
+h1 { margin: 8px 0; font-size: 30px; line-height: 1.2; }
+p { margin: 16px 0; }
+button {
+  border: 0;
+  border-radius: 8px;
+  background: #bbd0ff;
+  color: #101828;
+  padding: 10px 16px;
+  font: inherit;
+  font-weight: 650;
+  cursor: pointer;
+}
+button:disabled { opacity: .65; cursor: default; }
+progress { margin-top: 16px; width: 100%; accent-color: #bbd0ff; }
+nav { display: flex; flex-wrap: wrap; gap: 8px 20px; }
+a { color: #bbd0ff; text-underline-offset: 3px; }
+.hint { margin-bottom: 0; color: #c1cee0; font-size: 14px; }
+
+#github { margin-top: 28px; padding-top: 16px; border-top: 1px solid #384964; }
+#github h2 { margin: 0; font-size: 21px; }
+#github-form label { display: block; }
+#github-token {
+  display: block; width: 100%; margin: 6px 0 12px; padding: 8px;
+  color: inherit; background: #0e1524; border: 1px solid #657491; border-radius: 6px; font: inherit;
+}
+
+@media (min-width: 800px) {
+  main { display: grid; grid-template-columns: 1.15fr 1fr; gap: 36px; width: min(100%, 900px); }
+  #github { align-self: center; margin-top: 0; padding: 0 0 0 36px; border-top: 0; border-left: 1px solid #384964; }
+}
+
+.policy main { display: block; width: min(100%, 760px); }
+.policy li + li { margin-top: 12px; }

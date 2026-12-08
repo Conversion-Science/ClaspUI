@@ -76,6 +76,12 @@ const claspuiAPI = {
   // Event Listeners
   // ---------------------------------------------------------------------------
 
+  onSetupProgress: callback => {
+    const handler = (_event, data) => callback(data);
+    ipcRenderer.on('setup:progress', handler);
+    return () => ipcRenderer.removeListener('setup:progress', handler);
+  },
+
   onDownloadProgress: (callback) => {
     const handler = (event, data) => callback(data);
     ipcRenderer.on('download:progress', handler);

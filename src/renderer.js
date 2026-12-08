@@ -386,9 +386,12 @@ function renderInitStatus() {
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
         <path d="${item.icon}"/>
       </svg>
-      <span>${item.text}</span>
+      <span></span>
     </div>
   `).join('');
+  elements.initStatus.querySelectorAll('.status-item span').forEach((span, index) => {
+    span.textContent = items[index].text;
+  });
 }
 
 function renderInitActions() {
@@ -407,16 +410,16 @@ function renderInitActions() {
         </button>
         
         <div style="display: flex; gap: var(--space-sm);">
-          <button class="btn btn-secondary" onclick="window.claspui.openExternal('https://github.com/google/clasp#install')">
+          <button class="btn btn-secondary" id="manualClaspGuide">
             View Manual Guide
           </button>
-          <button class="btn btn-secondary" onclick="checkSystemStatus()">
+          <button class="btn btn-secondary" id="retrySetupCheck">
             Check Again
           </button>
         </div>
         
         <p style="color: var(--text-tertiary); font-size: var(--text-sm); margin-top: var(--space-sm);">
-          Automatic installation may require administrator privileges
+          Automatic installation requires Node.js 20 or newer and npm.
         </p>
       </div>
     `;
@@ -443,7 +446,12 @@ function renderInitActions() {
     loginBtn.addEventListener('click', handleLogin);
   }
 
-  // ADD THIS: Attach auto-install handler
+  document.getElementById('manualClaspGuide')?.addEventListener('click', () => {
+    window.claspui.openExternal('https://github.com/google/clasp#install');
+  });
+  document.getElementById('retrySetupCheck')?.addEventListener('click', checkSystemStatus);
+
+  // Attach the install handler.
   const autoInstallBtn = document.getElementById('autoInstallBtn');
   if (autoInstallBtn) {
     autoInstallBtn.addEventListener('click', handleAutoInstall);
@@ -905,39 +913,35 @@ async function handleDownload(projectId, projectName) {
 // ============================================================================
 
 async function handleLogin() {
-  const loginBtn = document.getElementById('loginBtn');
-  if (loginBtn) {
-    loginBtn.disabled = true;
-    loginBtn.innerHTML = `
-      <div class="spinner" style="width:18px;height:18px;border-width:2px;"></div>
-      <span>Opening browser...</span>
-    `;
-  }
+  await runSetupAction('login', 'Preparing Google sign-in...', () => window.claspui.login());
+}
 
-  updateStatusBadge('checking', 'Logging in...');
-  addLog('Starting login process...');
+let activeSetupAction;
+
+async function runSetupAction(operation, message, invoke) {
+  if (activeSetupAction) return;
+  activeSetupAction = operation;
+  const progress = document.getElementById('setupProgress');
+  const label = document.getElementById('setupProgressMessage');
+  const errorMessage = document.getElementById('setupError');
+  errorMessage.hidden = true;
+  progress.hidden = false;
+  label.textContent = message;
+  elements.initActions.querySelectorAll('button').forEach(button => { button.disabled = true; });
+  updateStatusBadge('checking', operation === 'login' ? 'Signing in...' : 'Installing clasp...');
 
   try {
-    const result = await window.claspui.login();
-
-    if (result.success) {
-      state.isLoggedIn = true;
-      state.userEmail = result.email || 'Authenticated';
-      addLog(`Login successful: ${result.email}`, 'success');
-      showToast({ title: 'Login successful', message: `Logged in as ${result.email}`, type: 'success' });
-      showDashboard();
-      loadProjects();
-    } else {
-      addLog(`Login failed: ${result.error || result.message}`, 'error');
-      showToast({ title: 'Login not completed', message: result.message || 'Please try again', type: 'warning', duration: 6000 });
-      updateStatusBadge('disconnected', 'Not connected');
-      renderInitActions();
-    }
+    const result = await invoke();
+    if (!result.success) throw new Error(result.error || 'Setup could not finish. Try again.');
+    await checkSystemStatus(true);
   } catch (error) {
-    addLog(`Login error: ${error.message}`, 'error');
-    showToast({ title: 'Error', message: error.message, type: 'error' });
-    updateStatusBadge('disconnected', 'Error');
+    errorMessage.textContent = error.message;
+    errorMessage.hidden = false;
+    updateStatusBadge('disconnected', operation === 'login' ? 'Sign-in needed' : 'clasp setup needed');
     renderInitActions();
+  } finally {
+    activeSetupAction = undefined;
+    progress.hidden = true;
   }
 }
 
@@ -1015,7 +1019,9 @@ async function handleSaveDefaultDir() {
 // SYSTEM STATUS
 // ============================================================================
 
-async function checkSystemStatus() {
+async function checkSystemStatus(fromSetup = false) {
+  if (activeSetupAction && fromSetup !== true) return;
+  document.getElementById('setupError').hidden = true;
   updateStatusBadge('checking', 'Checking...');
   addLog('Checking system status...');
 
@@ -1512,56 +1518,7 @@ function initEventListeners() {
 }
 
 async function handleAutoInstall() {
-  const button = document.getElementById('autoInstallBtn');
-  const originalHTML = button.innerHTML;
-  
-  try {
-    button.disabled = true;
-    button.innerHTML = `
-      <svg class="animate-spin" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <path d="M21 12a9 9 0 1 1-6.219-8.56"/>
-      </svg>
-      <span>Installing clasp...</span>
-    `;
-
-    showToast({ title: 'Installing clasp', message: 'This may take a minute...', type: 'info', duration: 5000 });
-
-    const result = await window.claspui.installClasp();
-
-    if (result.success) {
-      showToast({ title: 'Success', message: result.message, type: 'success', duration: 5000 });
-      setTimeout(() => checkSystemStatus(), 1000);
-    } else {
-      if (result.requiresSudo) {
-        showModal(
-          'Administrator Privileges Required',
-          `
-            <p style="margin-bottom: var(--space-md);">
-              Installing clasp globally requires administrator privileges.
-            </p>
-            <div style="background: var(--bg-tertiary); padding: var(--space-md); border-radius: var(--radius-md); margin-bottom: var(--space-md); font-family: monospace; font-size: var(--text-sm);">
-              ${result.suggestion}
-            </div>
-            <p style="color: var(--text-tertiary); font-size: var(--text-sm);">
-              After running this command, click "Check Again" below.
-            </p>
-          `,
-          [
-            { text: 'Copy Command', action: () => navigator.clipboard.writeText('sudo npm install -g @google/clasp'), primary: true },
-            { text: 'Check Again', action: () => checkSystemStatus() }
-          ]
-        );
-      } else {
-        showToast({ title: 'Installation failed', message: result.error, type: 'error', duration: 8000 });
-      }
-      button.disabled = false;
-      button.innerHTML = originalHTML;
-    }
-  } catch (error) {
-    showToast({ title: 'Error', message: 'Installation failed. Please try manual installation.', type: 'error' });
-    button.disabled = false;
-    button.innerHTML = originalHTML;
-  }
+  await runSetupAction('install', 'Preparing clasp installation...', () => window.claspui.installClasp());
 }
 
 // ============================================================================
@@ -1570,6 +1527,9 @@ async function handleAutoInstall() {
 
 document.addEventListener('DOMContentLoaded', () => {
   initEventListeners();
+  window.claspui.onSetupProgress(({ operation, message }) => {
+    if (operation === activeSetupAction) document.getElementById('setupProgressMessage').textContent = message;
+  });
   initMonaco();
   loadAppInfo();
   checkSystemStatus();

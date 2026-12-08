@@ -513,7 +513,7 @@ document.addEventListener('DOMContentLoaded', () => {
   // --- Token link: open browser to GitHub PAT page ---
   document.getElementById('githubTokenLink').addEventListener('click', (e) => {
     e.preventDefault();
-    window.claspui.openExternal('https://github.com/settings/tokens/new?scopes=repo');
+    window.claspui.openExternal('https://github.com/settings/personal-access-tokens/new');
   });
 
   // --- Repo & Branch selects ---

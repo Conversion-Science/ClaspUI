@@ -1,6 +1,6 @@
 {
   "name": "claspui",
-  "version": "1.0.3",
+  "version": "1.0.4",
   "description": "A modern GUI for Google Apps Script CLI (clasp)",
   "main": "src/main.js",
   "scripts": {
@@ -21,6 +21,7 @@
     "monaco-editor": "^0.52.2"
   },
   "dependencies": {
+    "@octokit/rest": "22.0.1",
     "fix-path": "^4.0.0"
   },
   "build": {

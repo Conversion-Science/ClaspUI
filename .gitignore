@@ -1,0 +1,13 @@
+# Local material and build output
+/analysis/
+/files/
+/chrome-extension/OLD/
+/desktop-app/OLD/
+**/node_modules/
+**/dist/
+.env*
+client_secret*.json
+.clasprc.json
+github-pat.md
+*.pem
+*.log
