@@ -142,8 +142,8 @@ function showToast({ title, message, type = 'info', duration = 4000 }) {
       <path d="${iconPath}"/>
     </svg>
     <div class="toast-content">
-      <div class="toast-title">${title}</div>
-      ${message ? `<div class="toast-message">${message}</div>` : ''}
+      <div class="toast-title"></div>
+      <div class="toast-message" hidden></div>
     </div>
     <button class="toast-close">
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -152,6 +152,12 @@ function showToast({ title, message, type = 'info', duration = 4000 }) {
     </button>
   `;
 
+  toast.querySelector('.toast-title').textContent = title;
+  if (message) {
+    const body = toast.querySelector('.toast-message');
+    body.textContent = message;
+    body.hidden = false;
+  }
   elements.toastContainer.appendChild(toast);
   toast.querySelector('.toast-close').addEventListener('click', () => removeToast(toast));
   setTimeout(() => removeToast(toast), duration);

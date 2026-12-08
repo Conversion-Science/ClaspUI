@@ -100,7 +100,7 @@ function createWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false
+      sandbox: true
     },
     backgroundColor: '#0f1419',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
@@ -109,6 +109,10 @@ function createWindow() {
     icon: path.join(__dirname, 'brand', 'icon.png')
   });
 
+  mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  mainWindow.webContents.on('will-navigate', (event, destination) => {
+    if (destination !== 'app://claspui/index.html') event.preventDefault();
+  });
   mainWindow.loadURL('app://claspui/index.html');
 
   mainWindow.once('ready-to-show', () => {

@@ -48,7 +48,7 @@ async function githubConnect() {
   const token = tokenInput.value.trim();
   
   if (!token || token === '••••••••••••••••') {
-    showToast('error', 'Token Required', 'Please enter a GitHub Personal Access Token');
+    showToast({ type: 'error', title: 'Token Required', message: 'Please enter a GitHub Personal Access Token' });
     return;
   }
 
@@ -69,15 +69,15 @@ async function githubConnect() {
       
       // Update UI
       updateGithubAuthUI(true);
-      showToast('success', 'GitHub Connected', `Authenticated as ${result.user.login}`);
+      showToast({ type: 'success', title: 'GitHub Connected', message: `Authenticated as ${result.user.login}` });
       
       // Load repos
       await githubLoadRepos();
     } else {
-      showToast('error', 'Authentication Failed', result.error);
+      showToast({ type: 'error', title: 'Authentication Failed', message: result.error });
     }
   } catch (error) {
-    showToast('error', 'Connection Error', error.message);
+    showToast({ type: 'error', title: 'Connection Error', message: error.message });
   } finally {
     setGithubLoading(false);
   }
@@ -96,7 +96,7 @@ async function githubDisconnect() {
   document.getElementById('githubTokenInput').value = '';
   updateGithubAuthUI(false);
   updateGithubSyncUI(false);
-  showToast('success', 'Disconnected', 'GitHub token removed');
+  showToast({ type: 'success', title: 'Disconnected', message: 'GitHub token removed' });
 }
 
 async function githubValidateAndLoad() {
@@ -135,7 +135,7 @@ async function githubLoadRepos() {
       updateGithubSyncUI(true);
     }
   } catch (error) {
-    showToast('error', 'Failed to load repos', error.message);
+    showToast({ type: 'error', title: 'Failed to load repos', message: error.message });
   }
 }
 
@@ -175,7 +175,7 @@ async function githubOnRepoChange() {
       populateBranchSelect(result.branches, repo.defaultBranch);
     }
   } catch (error) {
-    showToast('error', 'Failed to load branches', error.message);
+    showToast({ type: 'error', title: 'Failed to load branches', message: error.message });
   }
 }
 
@@ -197,7 +197,7 @@ async function githubCreateNewRepo() {
   const name = nameInput.value.trim();
   
   if (!name) {
-    showToast('error', 'Name Required', 'Please enter a repository name');
+    showToast({ type: 'error', title: 'Name Required', message: 'Please enter a repository name' });
     return;
   }
 
@@ -210,7 +210,7 @@ async function githubCreateNewRepo() {
     });
     
     if (result.success) {
-      showToast('success', 'Repository Created', `${result.repo.fullName} created`);
+      showToast({ type: 'success', title: 'Repository Created', message: `${result.repo.fullName} created` });
       nameInput.value = '';
       toggleCreateRepoForm(false);
       await githubLoadRepos();
@@ -219,10 +219,10 @@ async function githubCreateNewRepo() {
       document.getElementById('githubRepoSelect').value = result.repo.fullName;
       await githubOnRepoChange();
     } else {
-      showToast('error', 'Create Failed', result.error);
+      showToast({ type: 'error', title: 'Create Failed', message: result.error });
     }
   } catch (error) {
-    showToast('error', 'Error', error.message);
+    showToast({ type: 'error', title: 'Error', message: error.message });
   } finally {
     setGithubLoading(false);
   }
@@ -247,7 +247,7 @@ async function githubCreateNewBranch() {
     });
     
     if (result.success) {
-      showToast('success', 'Branch Created', `${name} created from ${fromBranch}`);
+      showToast({ type: 'success', title: 'Branch Created', message: `${name} created from ${fromBranch}` });
       nameInput.value = '';
       toggleCreateBranchForm(false);
       
@@ -264,10 +264,10 @@ async function githubCreateNewBranch() {
         githubState.selectedBranch = name;
       }
     } else {
-      showToast('error', 'Create Failed', result.error);
+      showToast({ type: 'error', title: 'Create Failed', message: result.error });
     }
   } catch (error) {
-    showToast('error', 'Error', error.message);
+    showToast({ type: 'error', title: 'Error', message: error.message });
   } finally {
     setGithubLoading(false);
   }
@@ -305,14 +305,14 @@ async function githubPush() {
     
     if (result.success) {
       showGithubResult('success', `Pushed ${result.filesPushed} files to ${githubState.selectedRepo.fullName}@${githubState.selectedBranch}`);
-      showToast('success', 'Push Complete', `${result.filesPushed} files pushed`);
+      showToast({ type: 'success', title: 'Push Complete', message: `${result.filesPushed} files pushed` });
     } else {
       showGithubResult('error', result.error, 'githubPush');
-      showToast('error', 'Push Failed', result.error);
+      showToast({ type: 'error', title: 'Push Failed', message: result.error });
     }
   } catch (error) {
     showGithubResult('error', error.message, 'githubPush');
-    showToast('error', 'Push Error', error.message);
+    showToast({ type: 'error', title: 'Push Error', message: error.message });
   } finally {
     setGithubLoading(false);
   }
@@ -340,14 +340,14 @@ async function githubPull() {
         msg += ' (Markdown merge skipped)';
       }
       showGithubResult('success', msg);
-      showToast('success', 'Pull Complete', `${result.filesDownloaded} files downloaded`);
+      showToast({ type: 'success', title: 'Pull Complete', message: `${result.filesDownloaded} files downloaded` });
     } else {
       showGithubResult('error', result.error, 'githubPull');
-      showToast('error', 'Pull Failed', result.error);
+      showToast({ type: 'error', title: 'Pull Failed', message: result.error });
     }
   } catch (error) {
     showGithubResult('error', error.message, 'githubPull');
-    showToast('error', 'Pull Error', error.message);
+    showToast({ type: 'error', title: 'Pull Error', message: error.message });
   } finally {
     setGithubLoading(false);
   }
@@ -355,19 +355,19 @@ async function githubPull() {
 
 function validateGithubSync() {
   if (!githubState.token || !githubState.user) {
-    showToast('error', 'Not Authenticated', 'Please connect your GitHub account first');
+    showToast({ type: 'error', title: 'Not Authenticated', message: 'Please connect your GitHub account first' });
     return false;
   }
   if (!githubState.selectedRepo) {
-    showToast('error', 'No Repository', 'Please select a repository');
+    showToast({ type: 'error', title: 'No Repository', message: 'Please select a repository' });
     return false;
   }
   if (!githubState.selectedBranch) {
-    showToast('error', 'No Branch', 'Please select a branch');
+    showToast({ type: 'error', title: 'No Branch', message: 'Please select a branch' });
     return false;
   }
   if (!githubState.folderPath) {
-    showToast('error', 'No Folder', 'Please select a local folder');
+    showToast({ type: 'error', title: 'No Folder', message: 'Please select a local folder' });
     return false;
   }
   return true;

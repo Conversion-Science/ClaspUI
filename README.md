@@ -23,7 +23,7 @@ Use **Shift+Alt+F** to format the active editor file locally, or **Format** to f
 
 ## Desktop app
 
-From the repository root, install dependencies and start Electron.
+From the repository root, use Node.js 22.12+ to install dependencies and start Electron.
 
 ```sh
 npm ci

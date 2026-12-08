@@ -16,8 +16,8 @@
   "author": "ClaspUI",
   "license": "MIT",
   "devDependencies": {
-    "electron": "^35.7.5",
-    "electron-builder": "^25.1.8",
+    "electron": "45.6.1",
+    "electron-builder": "26.18.1",
     "monaco-editor": "^0.52.2"
   },
   "dependencies": {
@@ -83,5 +83,8 @@
       ],
       "artifactName": "${productName}-${version}-${arch}.${ext}"
     }
+  },
+  "overrides": {
+    "tar": "8.1.5"
   }
 }
