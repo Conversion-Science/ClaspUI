@@ -9,7 +9,8 @@
 // ============================================================================
 
 const githubState = {
-  token: null,
+  method: null,
+  loadingRepos: false,
   user: null,
   repos: [],
   branches: [],
@@ -24,118 +25,83 @@ const githubState = {
 // INITIALIZATION
 // ============================================================================
 
-async function initGithubView() {
-  // Load persisted token
-  const savedToken = await window.claspui.getGithubToken();
-  if (savedToken) {
-    githubState.token = savedToken;
-    document.getElementById('githubTokenInput').value = '••••••••••••••••';
-    await githubValidateAndLoad();
-  }
-  
-  // Listen for github progress events
-  window.claspui.onGithubProgress((data) => {
-    updateGithubSteps(data.steps);
-  });
+function initGithubView() {
+  const view = document.getElementById('githubView');
+  let wasActive = false;
+  new MutationObserver(() => {
+    const active = view.classList.contains('active');
+    if (active && !wasActive) {
+      updateGithubConnection();
+      void claspConnections.github.refresh();
+    }
+    wasActive = active;
+  }).observe(view, { attributes:true, attributeFilter:['class'] });
+  document.addEventListener('connectionchange', event => { if (event.detail === 'github') updateGithubConnection(); });
+  updateGithubConnection();
+  window.claspui.onGithubProgress(data => updateGithubSteps(data.steps));
 }
 
 // ============================================================================
 // AUTHENTICATION
 // ============================================================================
 
-async function githubConnect() {
-  const tokenInput = document.getElementById('githubTokenInput');
-  const token = tokenInput.value.trim();
-  
-  if (!token || token === '••••••••••••••••') {
-    showToast({ type: 'error', title: 'Token Required', message: 'Please enter a GitHub Personal Access Token' });
-    return;
-  }
-
-  setGithubLoading(true);
-  
-  try {
-    const result = await window.claspui.githubValidateToken(token);
-    
-    if (result.success) {
-      githubState.token = token;
-      githubState.user = result.user;
-      
-      // Persist token
-      await window.claspui.setGithubToken(token);
-      
-      // Mask token in input
-      tokenInput.value = '••••••••••••••••';
-      
-      // Update UI
-      updateGithubAuthUI(true);
-      showToast({ type: 'success', title: 'GitHub Connected', message: `Authenticated as ${result.user.login}` });
-      
-      // Load repos
-      await githubLoadRepos();
-    } else {
-      showToast({ type: 'error', title: 'Authentication Failed', message: result.error });
-    }
-  } catch (error) {
-    showToast({ type: 'error', title: 'Connection Error', message: error.message });
-  } finally {
-    setGithubLoading(false);
-  }
-}
-
-async function githubDisconnect() {
-  githubState.token = null;
-  githubState.user = null;
+function clearGithubSelection() {
   githubState.repos = [];
   githubState.branches = [];
   githubState.selectedRepo = null;
   githubState.selectedBranch = null;
-  
-  await window.claspui.setGithubToken(null);
-  
-  document.getElementById('githubTokenInput').value = '';
-  updateGithubAuthUI(false);
-  updateGithubSyncUI(false);
-  showToast({ type: 'success', title: 'Disconnected', message: 'GitHub token removed' });
+  populateRepoSelect([]);
+  populateBranchSelect([]);
+  toggleCreateRepoForm(false);
+  toggleCreateBranchForm(false);
+  clearGithubResult();
 }
 
-async function githubValidateAndLoad() {
-  setGithubLoading(true);
-  try {
-    const result = await window.claspui.githubValidateToken(githubState.token);
-    if (result.success) {
-      githubState.user = result.user;
-      updateGithubAuthUI(true);
-      await githubLoadRepos();
-    } else {
-      githubState.token = null;
-      await window.claspui.setGithubToken(null);
-      document.getElementById('githubTokenInput').value = '';
-      updateGithubAuthUI(false);
-    }
-  } catch (error) {
-    console.error('[GITHUB] Validation failed:', error);
-  } finally {
-    setGithubLoading(false);
+/** Follows the shared connection in the title bar. */
+function updateGithubConnection() {
+  const { state: status, method, user } = claspConnections.github;
+  if (status !== 'checking') {
+    if (githubState.method !== method || githubState.user?.login !== user?.login) clearGithubSelection();
+    githubState.method = method;
+    githubState.user = user;
   }
+  const gate = document.getElementById('githubGate');
+  gate.hidden = Boolean(githubState.user);
+  updateGithubSyncUI(Boolean(githubState.user));
+  if (gate.hidden) {
+    if (!githubState.repos.length && document.getElementById('githubView').classList.contains('active')) void githubLoadRepos();
+    return;
+  }
+  const { el, icon, button, progressText } = ClaspUIKit;
+  gate.replaceChildren(...status === 'checking' ? [progressText('Checking your GitHub connection')] :
+    [icon('github'), el('p', 'Connect GitHub to push and pull your code.'),
+      button('Connect GitHub', () => claspConnections.github.open(), { className: 'kit-button-primary' })]);
 }
 
 // ============================================================================
-// REPO & BRANCH MANAGEMENT
+// // REPO & BRANCH MANAGEMENT
 // ============================================================================
 
 async function githubLoadRepos() {
-  if (!githubState.token) return;
-  
+  if (!githubState.user || githubState.loadingRepos) return;
+  const { method } = githubState;
+  const status = document.getElementById('githubConnectionStatus');
+  githubState.loadingRepos = true;
+  ClaspUIKit.notice(status, 'Loading your repositories', { tone: 'busy' });
   try {
-    const result = await window.claspui.githubListRepos({ token: githubState.token, page: 1, perPage: 100 });
-    if (result.success) {
-      githubState.repos = result.repos;
-      populateRepoSelect(result.repos);
-      updateGithubSyncUI(true);
-    }
+    const result = await logGithub('loading repositories', window.claspui.githubListRepos({ method, page: 1, perPage: 100 }));
+    if (!result.success) throw new Error(result.error);
+    if (method !== githubState.method) return;
+    const previousRepo = githubState.selectedRepo?.fullName;
+    githubState.repos = result.repos;
+    populateRepoSelect(result.repos);
+    if (result.repos.some(repo => repo.fullName === previousRepo)) document.getElementById('githubRepoSelect').value = previousRepo;
+    ClaspUIKit.notice(status, '');
   } catch (error) {
-    showToast({ type: 'error', title: 'Failed to load repos', message: error.message });
+    ClaspUIKit.notice(status, error.message, { tone: 'error', title: 'Your repositories could not load', action: { label: 'Try again', icon: 'refresh', run: () => void githubLoadRepos() } });
+  } finally {
+    githubState.loadingRepos = false;
+    if (method !== githubState.method) void githubLoadRepos();
   }
 }
 
@@ -152,6 +118,7 @@ async function githubOnRepoChange() {
   
   if (!selectedValue) {
     githubState.selectedRepo = null;
+    githubState.selectedBranch = null;
     githubState.branches = [];
     populateBranchSelect([]);
     return;
@@ -161,19 +128,22 @@ async function githubOnRepoChange() {
   if (!repo) return;
   
   githubState.selectedRepo = repo;
-  
+  githubState.selectedBranch = null;
+  populateBranchSelect([]);
+  const method = githubState.method;
+
   // Load branches
   try {
-    const result = await window.claspui.githubListBranches({
-      token: githubState.token,
+    const result = await logGithub(`loading branches of ${repo.fullName}`, window.claspui.githubListBranches({
+      method: githubState.method,
       owner: repo.owner,
       repo: repo.name
-    });
+    }));
     
-    if (result.success) {
-      githubState.branches = result.branches;
-      populateBranchSelect(result.branches, repo.defaultBranch);
-    }
+    if (method !== githubState.method || githubState.selectedRepo !== repo) return;
+    if (!result.success) throw new Error(result.error);
+    githubState.branches = result.branches;
+    populateBranchSelect(result.branches, repo.defaultBranch);
   } catch (error) {
     showToast({ type: 'error', title: 'Failed to load branches', message: error.message });
   }
@@ -190,6 +160,7 @@ function githubOnBranchChange() {
   
   toggleCreateBranchForm(false);
   githubState.selectedBranch = selectedValue || null;
+  updateGithubActions();
 }
 
 async function githubCreateNewRepo() {
@@ -202,12 +173,14 @@ async function githubCreateNewRepo() {
   }
 
   setGithubLoading(true);
+  const control = document.getElementById('githubCreateRepoBtn');
+  ClaspUIKit.setBusy(control, 'Creating');
   try {
-    const result = await window.claspui.githubCreateRepo({
-      token: githubState.token,
+    const result = await logGithub(`creating repository ${name}`, window.claspui.githubCreateRepo({
+      method: githubState.method,
       name,
       isPrivate: true
-    });
+    }));
     
     if (result.success) {
       showToast({ type: 'success', title: 'Repository Created', message: `${result.repo.fullName} created` });
@@ -224,6 +197,7 @@ async function githubCreateNewRepo() {
   } catch (error) {
     showToast({ type: 'error', title: 'Error', message: error.message });
   } finally {
+    ClaspUIKit.setBusy(control);
     setGithubLoading(false);
   }
 }
@@ -237,14 +211,16 @@ async function githubCreateNewBranch() {
   const fromBranch = githubState.selectedRepo.defaultBranch || 'main';
   
   setGithubLoading(true);
+  const control = document.getElementById('githubCreateBranchBtn');
+  ClaspUIKit.setBusy(control, 'Creating');
   try {
-    const result = await window.claspui.githubCreateBranch({
-      token: githubState.token,
+    const result = await logGithub(`creating branch ${name}`, window.claspui.githubCreateBranch({
+      method: githubState.method,
       owner: githubState.selectedRepo.owner,
       repo: githubState.selectedRepo.name,
       newBranch: name,
       fromBranch
-    });
+    }));
     
     if (result.success) {
       showToast({ type: 'success', title: 'Branch Created', message: `${name} created from ${fromBranch}` });
@@ -252,11 +228,11 @@ async function githubCreateNewBranch() {
       toggleCreateBranchForm(false);
       
       // Reload branches and select the new one
-      const branchResult = await window.claspui.githubListBranches({
-        token: githubState.token,
+      const branchResult = await logGithub('loading branches again', window.claspui.githubListBranches({
+        method: githubState.method,
         owner: githubState.selectedRepo.owner,
         repo: githubState.selectedRepo.name
-      });
+      }));
       if (branchResult.success) {
         githubState.branches = branchResult.branches;
         populateBranchSelect(branchResult.branches);
@@ -269,6 +245,7 @@ async function githubCreateNewBranch() {
   } catch (error) {
     showToast({ type: 'error', title: 'Error', message: error.message });
   } finally {
+    ClaspUIKit.setBusy(control);
     setGithubLoading(false);
   }
 }
@@ -282,6 +259,7 @@ async function githubSelectFolder() {
   if (result.success) {
     githubState.folderPath = result.path;
     document.getElementById('githubFolderPath').value = result.path;
+    updateGithubActions();
   }
 }
 
@@ -291,17 +269,19 @@ async function githubPush() {
   const commitMessage = document.getElementById('githubCommitMessage').value.trim() || undefined;
   
   setGithubLoading(true);
+  const control = document.getElementById('githubPushBtn');
+  ClaspUIKit.setBusy(control, 'Pushing to GitHub');
   clearGithubResult();
   
   try {
-    const result = await window.claspui.githubPush({
-      token: githubState.token,
+    const result = await logGithub(`pushing to ${githubState.selectedRepo.fullName}@${githubState.selectedBranch}`, window.claspui.githubPush({
+      method: githubState.method,
       owner: githubState.selectedRepo.owner,
       repo: githubState.selectedRepo.name,
       branch: githubState.selectedBranch,
       folderPath: githubState.folderPath,
       commitMessage
-    });
+    }));
     
     if (result.success) {
       showGithubResult('success', `Pushed ${result.filesPushed} files to ${githubState.selectedRepo.fullName}@${githubState.selectedBranch}`);
@@ -314,6 +294,7 @@ async function githubPush() {
     showGithubResult('error', error.message, 'githubPush');
     showToast({ type: 'error', title: 'Push Error', message: error.message });
   } finally {
+    ClaspUIKit.setBusy(control);
     setGithubLoading(false);
   }
 }
@@ -322,17 +303,19 @@ async function githubPull() {
   if (!validateGithubSync()) return;
   
   setGithubLoading(true);
+  const control = document.getElementById('githubPullBtn');
+  ClaspUIKit.setBusy(control, 'Pulling from GitHub');
   clearGithubResult();
   
   try {
-    const result = await window.claspui.githubPull({
-      token: githubState.token,
+    const result = await logGithub(`pulling from ${githubState.selectedRepo.fullName}@${githubState.selectedBranch}`, window.claspui.githubPull({
+      method: githubState.method,
       owner: githubState.selectedRepo.owner,
       repo: githubState.selectedRepo.name,
       branch: githubState.selectedBranch,
       targetFolder: githubState.folderPath,
       projectName: githubState.selectedRepo.name
-    });
+    }));
     
     if (result.success) {
       let msg = `Pulled ${result.filesDownloaded} files from ${githubState.selectedRepo.fullName}@${githubState.selectedBranch}`;
@@ -349,12 +332,13 @@ async function githubPull() {
     showGithubResult('error', error.message, 'githubPull');
     showToast({ type: 'error', title: 'Pull Error', message: error.message });
   } finally {
+    ClaspUIKit.setBusy(control);
     setGithubLoading(false);
   }
 }
 
 function validateGithubSync() {
-  if (!githubState.token || !githubState.user) {
+  if (!githubState.user) {
     showToast({ type: 'error', title: 'Not Authenticated', message: 'Please connect your GitHub account first' });
     return false;
   }
@@ -376,23 +360,6 @@ function validateGithubSync() {
 // ============================================================================
 // UI HELPERS
 // ============================================================================
-
-function updateGithubAuthUI(authenticated) {
-  const badge = document.getElementById('githubUserBadge');
-  const connectBtn = document.getElementById('githubConnectBtn');
-  const disconnectBtn = document.getElementById('githubDisconnectBtn');
-  
-  if (authenticated && githubState.user) {
-    badge.classList.remove('hidden');
-    badge.querySelector('.github-username').textContent = githubState.user.login;
-    connectBtn.classList.add('hidden');
-    disconnectBtn.classList.remove('hidden');
-  } else {
-    badge.classList.add('hidden');
-    connectBtn.classList.remove('hidden');
-    disconnectBtn.classList.add('hidden');
-  }
-}
 
 function updateGithubSyncUI(enabled) {
   const syncSection = document.getElementById('githubSyncSection');
@@ -437,10 +404,11 @@ function populateBranchSelect(branches, defaultBranch) {
   select.appendChild(createOption);
   
   // Auto-select default branch
-  if (defaultBranch) {
+  if (branches.some(branch => branch.name === defaultBranch)) {
     select.value = defaultBranch;
     githubState.selectedBranch = defaultBranch;
   }
+  updateGithubActions();
 }
 
 function toggleCreateRepoForm(show) {
@@ -459,9 +427,16 @@ function setGithubLoading(loading) {
   githubState.isLoading = loading;
   const buttons = document.querySelectorAll('#githubView .btn');
   buttons.forEach(btn => {
-    if (loading) btn.setAttribute('disabled', 'true');
-    else btn.removeAttribute('disabled');
+    btn.disabled = loading;
   });
+  if (!loading) updateGithubActions();
+}
+
+function updateGithubActions() {
+  const missing = !githubState.selectedRepo ? 'Choose a repository first.' : !githubState.selectedBranch ? 'Choose a branch.' :
+    !githubState.folderPath ? 'Choose a local folder.' : '';
+  document.getElementById('githubActionHint').textContent = missing;
+  for (const id of ['githubPushBtn', 'githubPullBtn']) document.getElementById(id).disabled = githubState.isLoading || Boolean(missing);
 }
 
 function showGithubResult(type, message, retryAction) {
@@ -474,7 +449,7 @@ function showGithubResult(type, message, retryAction) {
           ? '<path d="M8 16A8 8 0 108 0a8 8 0 000 16zm3.78-9.72a.75.75 0 00-1.06-1.06L7 8.94 5.28 7.22a.75.75 0 00-1.06 1.06l2.25 2.25a.75.75 0 001.06 0l4.25-4.25z" fill="currentColor"/>'
           : '<path d="M8 16A8 8 0 108 0a8 8 0 000 16zM6 5a1 1 0 012 0v3a1 1 0 01-2 0V5zm1 7a1 1 0 100-2 1 1 0 000 2z" fill="currentColor"/>'}
       </svg>
-      <span>${message}</span>
+      <span>${escapeHtml(message)}</span>
       ${retryAction ? '<button class="retry-btn" id="githubRetryBtn">Retry</button>' : ''}
     </div>
   `;
@@ -504,17 +479,7 @@ function updateGithubSteps(steps) {
 
 document.addEventListener('DOMContentLoaded', () => {
   // Defer init until after main app initializes
-  setTimeout(initGithubView, 500);
-
-  // --- Authentication ---
-  document.getElementById('githubConnectBtn').addEventListener('click', githubConnect);
-  document.getElementById('githubDisconnectBtn').addEventListener('click', githubDisconnect);
-
-  // --- Token link: open browser to GitHub PAT page ---
-  document.getElementById('githubTokenLink').addEventListener('click', (e) => {
-    e.preventDefault();
-    window.claspui.openExternal('https://github.com/settings/personal-access-tokens/new');
-  });
+  initGithubView();
 
   // --- Repo & Branch selects ---
   document.getElementById('githubRepoSelect').addEventListener('change', githubOnRepoChange);

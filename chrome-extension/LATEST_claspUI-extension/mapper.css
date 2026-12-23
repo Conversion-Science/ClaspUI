@@ -1,0 +1,19 @@
+.claspui-github-trigger { display: inline-flex; align-items: center; gap: 6px; min-block-size: 32px; margin-inline: 6px; padding: 4px 12px; border: 1px solid var(--borderColor-default, #d1d9e0); border-radius: 6px; background: var(--bgColor-muted, #f6f8fa); color: inherit; font: 500 14px/1.4 system-ui, sans-serif; cursor: pointer; transition: background-color .15s; }
+.claspui-github-trigger:hover { background: var(--bgColor-neutral-muted, rgb(129 139 152 / 18%)); }
+.claspui-github-trigger:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+
+#claspui-mapper-trigger { position: relative; }
+#claspui-mapper-trigger[data-capture=busy] .kit-icon { animation: claspui-capturing 1.2s ease-in-out infinite; }
+#claspui-mapper-trigger:is([data-capture=ready], [data-capture=error])::after { content: ''; position: absolute; inset-block-start: 3px; inset-inline-end: 3px; inline-size: 8px; block-size: 8px; border-radius: 50%; background: #2da44e; }
+#claspui-mapper-trigger[data-capture=error]::after { background: #cf222e; }
+@keyframes claspui-capturing { 50% { opacity: .25; } }
+
+.claspui-mapper { --kit-dialog-width: 720px; }
+.claspui-mapper[open]:has(.claspui-mapper-frame:not([hidden])) { --kit-dialog-width: 100%; display: flex; flex-direction: column; box-sizing: border-box; block-size: calc(100dvh - 32px); max-block-size: none; }
+.claspui-mapper-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.claspui-mapper-frame { display: block; flex: 1 1 0; inline-size: 100%; min-block-size: 360px; margin-block-start: 8px; border: 0; }
+.claspui-mapper > .kit-notice { margin-block-start: 12px; }
+.claspui-gate { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-block-end: 14px; color: var(--text-secondary); }
+.claspui-gate > .kit-icon { inline-size: 20px; block-size: 20px; }
+.claspui-tool-limit { color: var(--text-secondary); font-size: 13px; }
+.claspui-tool-limit:empty { display: none; }

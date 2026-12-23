@@ -11,6 +11,8 @@ const state = {
   isLoggedIn: false,
   userEmail: null,
   claspInstalled: false,
+  nodeReady: false,
+  setupCheck: 'checking', // checking, failed, or null when the result is known
   claspVersion: null,
   projects: [],
   filteredProjects: [],
@@ -34,24 +36,27 @@ const VALIDATION_DEBOUNCE_MS = 500;
 
 // Current download directory for modal
 let currentDownloadDir = null;
+let downloading = false;
 
 // ============================================================================
 // DOM ELEMENTS
 // ============================================================================
 
 const elements = {
-  statusBadge: document.getElementById('statusBadge'),
   initScreen: document.getElementById('initScreen'),
   dashboardScreen: document.getElementById('dashboardScreen'),
-  initStatus: document.getElementById('initStatus'),
-  initActions: document.getElementById('initActions'),
-  userEmail: document.getElementById('userEmail'),
+  setupSteps: document.getElementById('setupSteps'),
+  setupMessage: document.getElementById('setupMessage'),
+  setupActions: document.getElementById('setupActions'),
+  setupStatus: document.getElementById('setupStatus'),
+  setupSkip: document.getElementById('setupSkip'),
   navItems: document.querySelectorAll('.nav-item'),
   projectsView: document.getElementById('projectsView'),
   manualView: document.getElementById('manualView'),
   pushView: document.getElementById('pushView'),
   settingsView: document.getElementById('settingsView'),
   githubView: document.getElementById('githubView'),
+  mapperView: document.getElementById('mapperView'),
   ideView: document.getElementById('ideView'),
   projectCount: document.getElementById('projectCount'),
   searchInput: document.getElementById('searchInput'),
@@ -76,7 +81,8 @@ const elements = {
   pushResult: document.getElementById('pushResult'),
   // IDE elements
   ideOpenProjectBtn: document.getElementById('ideOpenProjectBtn'),
-  ideOpenByIdBtn: document.getElementById('ideOpenByIdBtn'),
+  ideCloseProjectBtn: document.getElementById('ideCloseProjectBtn'),
+  ideTools: document.getElementById('ideTools'),
   ideProjectLabel: document.getElementById('ideProjectLabel'),
   ideProjectName: document.getElementById('ideProjectName'),
   ideFileTree: document.getElementById('ideFileTree'),
@@ -103,7 +109,6 @@ const elements = {
   downloadCloseBtn: document.getElementById('downloadCloseBtn'),
   downloadOpenFolderBtn: document.getElementById('downloadOpenFolderBtn'),
   // Other
-  logoutBtn: document.getElementById('logoutBtn'),
   toastContainer: document.getElementById('toastContainer')
 };
 
@@ -127,7 +132,20 @@ function addLog(message, type = 'info') {
   console.log(logEntry);
 }
 
-function showToast({ title, message, type = 'info', duration = 4000 }) {
+// Adds a GitHub request and its result to the debug logs.
+async function logGithub(action, request) {
+  addLog(`GitHub: ${action}`);
+  try {
+    const result = await request;
+    addLog(`GitHub: ${action}, ${result.success ? 'done' : `failed: ${result.error}`}`, result.success ? 'success' : 'error');
+    return result;
+  } catch (error) {
+    addLog(`GitHub: ${action}, failed: ${error.message}`, 'error');
+    throw error;
+  }
+}
+
+function showToast({ title, message, type = 'info', actions = [], duration = actions.length ? 12000 : 4000 }) {
   const toast = document.createElement('div');
   toast.className = `toast ${type}`;
 
@@ -158,19 +176,29 @@ function showToast({ title, message, type = 'info', duration = 4000 }) {
     body.textContent = message;
     body.hidden = false;
   }
+  if (actions.length) {
+    const row = document.createElement('div');
+    row.className = 'toast-actions';
+    row.append(...actions.map(({ label, icon, run }) => ClaspUIKit.button(label, () => { removeToast(toast);run(); }, { icon })));
+    toast.querySelector('.toast-content').append(row);
+  }
+  // Everything outside an open dialog is blocked, so the messages go inside it.
+  const host = document.querySelector('dialog:modal') || document.body;
+  if (elements.toastContainer.parentElement !== host) host.append(elements.toastContainer);
+  if (!elements.toastContainer.matches(':popover-open')) elements.toastContainer.showPopover();
   elements.toastContainer.appendChild(toast);
   toast.querySelector('.toast-close').addEventListener('click', () => removeToast(toast));
-  setTimeout(() => removeToast(toast), duration);
+  let timer;
+  const start = () => { clearTimeout(timer);if (!document.hidden) timer = setTimeout(() => { document.removeEventListener('visibilitychange', start);removeToast(toast); }, duration); };
+  document.addEventListener('visibilitychange', start);
+  toast.addEventListener('pointerenter', () => clearTimeout(timer));
+  toast.addEventListener('pointerleave', start);
+  start();
 }
 
 function removeToast(toast) {
   toast.classList.add('removing');
   setTimeout(() => toast.remove(), 200);
-}
-
-function updateStatusBadge(status, text) {
-  elements.statusBadge.className = `status-badge ${status}`;
-  elements.statusBadge.querySelector('.status-text').textContent = text;
 }
 
 function escapeHtml(text) {
@@ -183,62 +211,21 @@ function escapeHtml(text) {
 // MODAL SYSTEM
 // ============================================================================
 
-/**
- * Show a custom modal dialog
- * @param {string} title - Modal title
- * @param {string} content - HTML content for the modal body
- * @param {Array} buttons - Array of button configurations {text, action, primary, danger}
- */
-function showModal(title, content, buttons = []) {
-  // Remove existing modal if any
-  const existingModal = document.getElementById('customModal');
-  if (existingModal) {
-    existingModal.remove();
-  }
+const modalOpeners = new WeakMap();
 
-  const modal = document.createElement('div');
-  modal.id = 'customModal';
-  modal.className = 'modal';
-  
-  const buttonsHtml = buttons.map(btn => {
-    const btnClass = btn.danger ? 'btn btn-danger' : (btn.primary ? 'btn btn-primary' : 'btn btn-secondary');
-    return `<button class="${btnClass}" data-action="${btn.text}">${btn.text}</button>`;
-  }).join('');
-
-  modal.innerHTML = `
-    <div class="modal-backdrop"></div>
-    <div class="modal-content">
-      <div class="modal-header">
-        <h3>${title}</h3>
-      </div>
-      <div class="modal-body">
-        ${content}
-      </div>
-      <div class="modal-footer">
-        ${buttonsHtml}
-      </div>
-    </div>
-  `;
-
+function openCustomModal(modal, label, defaultFocus) {
+  modalOpeners.set(modal,document.activeElement);
+  modal.setAttribute('role','dialog');
+  modal.setAttribute('aria-modal','true');
+  modal.setAttribute('aria-label',label);
+  modal.tabIndex = -1;
+  modal.addEventListener('keydown',event => {
+    if (event.key !== 'Escape' || event.defaultPrevented) return;
+    event.preventDefault();
+    hideModal(modal);
+  });
   document.body.appendChild(modal);
-
-  // Add event listeners to buttons
-  buttons.forEach(btn => {
-    const buttonEl = modal.querySelector(`[data-action="${btn.text}"]`);
-    if (buttonEl && btn.action) {
-      buttonEl.addEventListener('click', () => {
-        btn.action();
-        if (!btn.keepOpen) {
-          hideModal('customModal');
-        }
-      });
-    }
-  });
-
-  // Close on backdrop click (unless explicitly prevented)
-  modal.querySelector('.modal-backdrop').addEventListener('click', () => {
-    hideModal('customModal');
-  });
+  (modal.querySelector(defaultFocus) || modal).focus();
 }
 
 /**
@@ -283,31 +270,27 @@ function showConfirmModal(title, message, onConfirm, confirmText = 'Confirm', ca
     </div>
   `;
 
-  document.body.appendChild(modal);
-
   // Event listeners
   modal.querySelector('#confirmCancelBtn').addEventListener('click', () => {
-    hideModal('confirmModal');
+    hideModal(modal);
   });
 
   modal.querySelector('#confirmOkBtn').addEventListener('click', () => {
-    hideModal('confirmModal');
+    hideModal(modal);
     if (onConfirm) onConfirm();
   });
 
   modal.querySelector('.modal-backdrop').addEventListener('click', () => {
-    hideModal('confirmModal');
+    hideModal(modal);
   });
+  openCustomModal(modal,title,'#confirmCancelBtn');
 }
 
-/**
- * Hide a modal by ID
- */
-function hideModal(modalId) {
-  const modal = document.getElementById(modalId);
-  if (modal) {
-    modal.remove();
-  }
+function hideModal(modal) {
+  if (!modal?.isConnected) return;
+  const opener = modalOpeners.get(modal);
+  modal.remove();
+  if (opener?.isConnected) opener.focus({ preventScroll:true });
 }
 
 // ============================================================================
@@ -317,15 +300,16 @@ function hideModal(modalId) {
 function showInitScreen() {
   elements.initScreen.classList.remove('hidden');
   elements.dashboardScreen.classList.add('hidden');
-  renderInitStatus();
-  renderInitActions();
+  renderSetup();
 }
 
 function showDashboard() {
   elements.initScreen.classList.add('hidden');
   elements.dashboardScreen.classList.remove('hidden');
-  elements.userEmail.textContent = state.userEmail || 'Unknown';
-  updateStatusBadge('connected', 'Connected');
+  document.getElementById('sidebarToggle').hidden = false;
+  for (const item of elements.navItems) {
+    item.hidden = !state.isLoggedIn && !['mapper', 'github', 'ide', 'settings'].includes(item.dataset.view);
+  }
 }
 
 function switchView(viewName) {
@@ -334,7 +318,7 @@ function switchView(viewName) {
   });
 
   // Hide all views
-  ['projectsView', 'manualView', 'pushView', 'settingsView', 'githubView', 'ideView'].forEach(view => {
+  ['projectsView', 'manualView', 'pushView', 'settingsView', 'githubView', 'ideView', 'mapperView'].forEach(view => {
     if (elements[view]) {
       elements[view].classList.add('hidden');
       elements[view].classList.remove('active');
@@ -348,6 +332,7 @@ function switchView(viewName) {
     push: elements.pushView,
     settings: elements.settingsView,
     github: elements.githubView,
+    mapper: elements.mapperView,
     ide: elements.ideView
   };
 
@@ -372,101 +357,89 @@ function switchView(viewName) {
 // INITIALIZATION STATUS
 // ============================================================================
 
-function renderInitStatus() {
-  const items = [];
+const setupTexts = {
+  checking: ['Checking your setup'],
+  failed: ['ClaspUI could not check your setup', 'Select Check again. If it keeps happening, restart ClaspUI.'],
+  node: ['Please install Node.js', 'clasp needs Node.js 20 or newer. Install it, then restart ClaspUI.'],
+  clasp: ['Please install clasp', 'clasp is Google\'s free tool for Apps Script. ClaspUI uses it to reach your projects.'],
+  offline: ['You are offline', 'Connect to the internet to sign in. Your local files still work.'],
+  login: ['Sign in to Google', 'Your browser opens so you can sign in.']
+};
 
-  if (state.claspInstalled) {
-    items.push({ status: 'success', icon: 'M20 6L9 17l-5-5', text: `clasp v${state.claspVersion} installed` });
-  } else {
-    items.push({ status: 'error', icon: 'M18 6L6 18M6 6l12 12', text: 'clasp not found - install with: npm i -g @google/clasp' });
-  }
-
-  if (state.isLoggedIn) {
-    items.push({ status: 'success', icon: 'M20 6L9 17l-5-5', text: `Logged in as ${state.userEmail}` });
-  } else if (state.claspInstalled) {
-    items.push({ status: 'pending', icon: 'M12 2v10m0 4h.01', text: 'Not logged in' });
-  }
-
-  elements.initStatus.innerHTML = items.map(item => `
-    <div class="status-item ${item.status}">
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <path d="${item.icon}"/>
-      </svg>
-      <span></span>
-    </div>
-  `).join('');
-  elements.initStatus.querySelectorAll('.status-item span').forEach((span, index) => {
-    span.textContent = items[index].text;
-  });
+/** Finds the first thing that is missing before Apps Script projects can be used. */
+function setupStage() {
+  if (state.setupCheck) return state.setupCheck;
+  if (!state.claspInstalled) return state.nodeReady ? 'clasp' : 'node';
+  return navigator.onLine ? 'login' : 'offline';
 }
 
-function renderInitActions() {
-  let html = '';
+function renderSetup() {
+  const { el, icon, button, progressText } = ClaspUIKit;
+  const stage = setupStage();
+  const [title, message = ''] = setupTexts[stage];
+  const known = !['checking', 'failed'].includes(stage);
+  const step = (done, name, detail) => {
+    const row = el('li');
+    row.dataset.done = String(done);
+    row.append(icon(done ? 'check' : 'warning'), el('strong', name), el('span', detail));
+    return row;
+  };
+  elements.setupSteps.replaceChildren(...(known ? [
+    ...(state.claspInstalled ? [] : [step(state.nodeReady, 'Node.js', state.nodeReady ? 'Installed' : 'Not installed')]),
+    step(state.claspInstalled, 'clasp', state.claspInstalled ? 'Installed' : 'Not installed'),
+    step(false, 'Google', 'Not signed in')
+  ] : []));
+  elements.setupMessage.replaceChildren(stage === 'checking' ? progressText(title) : el('strong', title), el('span', message));
 
-  if (!state.claspInstalled) {
-    html = `
-      <div style="display: flex; flex-direction: column; gap: var(--space-md); align-items: center;">
-        <button class="btn btn-primary btn-lg" id="autoInstallBtn">
-          <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-            <polyline points="7,10 12,15 17,10"/>
-            <line x1="12" y1="15" x2="12" y2="3"/>
-          </svg>
-          <span>Install Clasp Automatically</span>
-        </button>
-        
-        <div style="display: flex; gap: var(--space-sm);">
-          <button class="btn btn-secondary" id="manualClaspGuide">
-            View Manual Guide
-          </button>
-          <button class="btn btn-secondary" id="retrySetupCheck">
-            Check Again
-          </button>
-        </div>
-        
-        <p style="color: var(--text-tertiary); font-size: var(--text-sm); margin-top: var(--space-sm);">
-          Automatic installation requires Node.js 20 or newer and npm.
-        </p>
-      </div>
-    `;
-  } else if (!state.isLoggedIn) {
-    html = `
-      <button class="btn btn-primary btn-lg" id="loginBtn">
-        <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-          <path d="M15 3h4a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-4"/>
-          <polyline points="10,17 15,12 10,7"/>
-          <line x1="15" y1="12" x2="3" y2="12"/>
-        </svg>
-        <span>Login to Google</span>
-      </button>
-      <p style="color: var(--text-tertiary); font-size: var(--text-sm); margin-top: var(--space-md);">
-        A browser window will open for Google authentication
-      </p>
-    `;
-  }
-
-  elements.initActions.innerHTML = html;
-
-  const loginBtn = document.getElementById('loginBtn');
-  if (loginBtn) {
-    loginBtn.addEventListener('click', handleLogin);
-  }
-
-  document.getElementById('manualClaspGuide')?.addEventListener('click', () => {
-    window.claspui.openExternal('https://github.com/google/clasp#install');
-  });
-  document.getElementById('retrySetupCheck')?.addEventListener('click', checkSystemStatus);
-
-  // Attach the install handler.
-  const autoInstallBtn = document.getElementById('autoInstallBtn');
-  if (autoInstallBtn) {
-    autoInstallBtn.addEventListener('click', handleAutoInstall);
-  }
+  const again = button('Check again', () => void checkSystemStatus(), { icon: 'refresh' });
+  const actions = {
+    checking: [],
+    failed: [again],
+    node: [button('Get Node.js', () => window.claspui.openExternal('https://nodejs.org/en/download'), { icon: 'external', className: 'kit-button-primary' }), again],
+    clasp: [button('Install clasp', handleAutoInstall, { icon: 'download', className: 'kit-button-primary' }),
+      button('Manual steps', () => window.claspui.openExternal('https://github.com/google/clasp#install'), { icon: 'external' }), again],
+    offline: [again],
+    login: [button('Sign in to Google', handleLogin, { icon: 'google', className: 'kit-button-primary' })]
+  };
+  elements.setupActions.replaceChildren(...actions[stage]);
+  const skip = button('Continue without signing in', () => { showDashboard();switchView('ide'); });
+  skip.disabled = stage === 'checking';
+  elements.setupSkip.replaceChildren(skip, el('p', 'You can edit local files, map code and use GitHub. Sign in later with the Google icon at the top right.'));
 }
 
 // ============================================================================
 // PROJECT MANAGEMENT
 // ============================================================================
+
+function projectCard(project) {
+  const { el, button, iconButton, copyButton } = ClaspUIKit;
+  const name = project.name || 'Untitled project';
+  const card = el('div', null, 'project-card');
+  card.dataset.id = project.id;
+  const info = el('div', null, 'project-info');
+  const details = el('details', null, 'project-details');
+  const values = el('dl', null, 'mapper-details');
+  for (const [label, value] of [['Project name', name], ['Script ID', project.id]]) {
+    const cell = el('dd');
+    const copy = copyButton(`Copy ${label === 'Script ID' ? 'script ID' : 'project name'}`, () => value);
+    const text = el('button', value, 'copy-value');
+    text.type = 'button';
+    text.tabIndex = -1;
+    text.addEventListener('click', () => copy.click());
+    cell.append(text, copy);
+    values.append(el('dt', label), cell);
+  }
+  details.append(el('summary', 'Project details'), values);
+  info.append(el('div', name, 'project-name'), details);
+  const actions = el('div', null, 'project-actions');
+  const open = iconButton('external', 'Open in browser');
+  open.dataset.action = 'open';
+  const download = button('Download', null, { icon: 'download', className: 'kit-button-primary' });
+  download.dataset.action = 'download';
+  actions.append(open, download);
+  card.append(info, actions);
+  return card;
+}
 
 function renderProjects() {
   const projects = state.filteredProjects.length > 0 || elements.searchInput.value
@@ -477,38 +450,15 @@ function renderProjects() {
 
   if (projects.length === 0) {
     elements.projectsList.classList.add('hidden');
-    elements.projectsEmpty.classList.remove('hidden');
+    showProjectsEmpty(elements.searchInput.value ? 'No projects match your search' : 'No projects found',
+      elements.searchInput.value ? 'Try part of the name or the Script ID.' : 'Your Apps Script projects will appear here.');
     return;
   }
 
   elements.projectsEmpty.classList.add('hidden');
   elements.projectsList.classList.remove('hidden');
 
-  elements.projectsList.innerHTML = projects.map(project => `
-    <div class="project-card" data-id="${project.id}">
-      <div class="project-info">
-        <div class="project-name">${escapeHtml(project.name)}</div>
-        <div class="project-id">${project.id}</div>
-      </div>
-      <div class="project-actions">
-        <button class="btn btn-icon btn-secondary" title="Open in Browser" data-action="open" data-url="${project.url}">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"/>
-            <polyline points="15,3 21,3 21,9"/>
-            <line x1="10" y1="14" x2="21" y2="3"/>
-          </svg>
-        </button>
-        <button class="btn btn-primary" data-action="download" data-id="${project.id}" data-name="${escapeHtml(project.name)}">
-          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-            <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/>
-            <polyline points="7,10 12,15 17,10"/>
-            <line x1="12" y1="15" x2="12" y2="3"/>
-          </svg>
-          <span>Download</span>
-        </button>
-      </div>
-    </div>
-  `).join('');
+  elements.projectsList.replaceChildren(...projects.map(projectCard));
 }
 
 function filterProjects() {
@@ -526,7 +476,15 @@ function filterProjects() {
   renderProjects();
 }
 
+function showProjectsEmpty(title, message, canRetry = false) {
+  const { el, button } = ClaspUIKit;
+  elements.projectsEmpty.replaceChildren(el('p', title), el('span', message), ...(canRetry ? [button('Try again', loadProjects, { icon: 'refresh' })] : []));
+  elements.projectsEmpty.classList.remove('hidden');
+}
+
 async function loadProjects() {
+  if (elements.refreshBtn.getAttribute('aria-busy')) return;
+  elements.refreshBtn.setAttribute('aria-busy', 'true');
   elements.projectsLoading.classList.remove('hidden');
   elements.projectsList.classList.add('hidden');
   elements.projectsEmpty.classList.add('hidden');
@@ -543,13 +501,13 @@ async function loadProjects() {
       renderProjects();
     } else {
       addLog(`Failed to load projects: ${result.error}`, 'error');
-      showToast({ title: 'Failed to load projects', message: result.error, type: 'error' });
-      elements.projectsEmpty.classList.remove('hidden');
+      showProjectsEmpty('Your projects could not be loaded', result.error, true);
     }
   } catch (error) {
     addLog(`Error loading projects: ${error.message}`, 'error');
-    showToast({ title: 'Error', message: error.message, type: 'error' });
+    showProjectsEmpty('Your projects could not be loaded', error.message, true);
   } finally {
+    elements.refreshBtn.removeAttribute('aria-busy');
     elements.projectsLoading.classList.add('hidden');
   }
 }
@@ -574,14 +532,8 @@ async function validateManualInput(isAutoValidate = false) {
   // Show validating state
   state.validationPending = true;
   elements.validateBtn.disabled = true;
-  elements.validateBtn.innerHTML = `
-    <div class="spinner" style="width:16px;height:16px;border-width:2px;"></div>
-    <span>Validating...</span>
-  `;
-  
-  if (isAutoValidate) {
-    showValidationResult('pending', 'Validating...');
-  }
+  ClaspUIKit.setBusy(elements.validateBtn, 'Validating');
+  elements.validationResult.classList.add('hidden');
 
   try {
     const result = await window.claspui.validateScriptId(input);
@@ -615,12 +567,7 @@ async function validateManualInput(isAutoValidate = false) {
   } finally {
     state.validationPending = false;
     elements.validateBtn.disabled = false;
-    elements.validateBtn.innerHTML = `
-      <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
-        <path d="M20 6L9 17l-5-5"/>
-      </svg>
-      <span>Validate</span>
-    `;
+    ClaspUIKit.setBusy(elements.validateBtn);
   }
 }
 
@@ -664,13 +611,8 @@ function handleManualInputChange() {
   
   const input = elements.manualInput.value.trim();
   
-  if (!input) {
-    elements.validationResult.classList.add('hidden');
-    return;
-  }
-  
-  // Show pending state immediately
-  showValidationResult('pending', 'Will validate automatically...');
+  elements.validationResult.classList.add('hidden');
+  if (!input) return;
   
   // Debounce auto-validation
   validationDebounceTimer = setTimeout(() => {
@@ -679,19 +621,9 @@ function handleManualInputChange() {
 }
 
 function showValidationResult(success, message) {
-  elements.validationResult.classList.remove('hidden', 'success', 'error', 'pending');
-  
-  if (success === 'pending') {
-    elements.validationResult.classList.add('pending');
-    elements.validationResult.querySelector('.validation-icon').innerHTML = `
-      <div class="spinner" style="width:16px;height:16px;border-width:2px;"></div>
-    `;
-  } else {
-    elements.validationResult.classList.add(success ? 'success' : 'error');
-    elements.validationResult.querySelector('.validation-icon').innerHTML = success
-      ? `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M20 6L9 17l-5-5"/></svg>`
-      : `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M18 6L6 18M6 6l12 12"/></svg>`;
-  }
+  elements.validationResult.classList.remove('hidden', 'success', 'error');
+  elements.validationResult.classList.add(success ? 'success' : 'error');
+  elements.validationResult.querySelector('.validation-icon').replaceChildren(ClaspUIKit.icon(success ? 'check' : 'close'));
   
   elements.validationResult.querySelector('.validation-text').textContent = message;
 }
@@ -710,7 +642,8 @@ async function handleManualDownload() {
     return;
   }
 
-  await handleDownload(state.manualScriptId, projectName);
+  const result = await handleDownload(state.manualScriptId, projectName, backupDir);
+  if (!result?.success) return;
 
   // Clear form
   elements.manualInput.value = '';
@@ -767,14 +700,10 @@ async function handlePush() {
   }
   
   const pushResultEl = elements.pushResult;
-  pushResultEl.classList.remove('hidden', 'success', 'error');
-  pushResultEl.classList.add('pending');
-  pushResultEl.innerHTML = `
-    <div class="spinner" style="width:16px;height:16px;border-width:2px;"></div>
-    <span>Pushing to Apps Script...</span>
-  `;
-  
+  pushResultEl.classList.remove('success', 'error');
+  pushResultEl.classList.add('hidden');
   elements.pushBtn.disabled = true;
+  ClaspUIKit.setBusy(elements.pushBtn, 'Pushing to Apps Script');
   
   addLog(`Starting push from: ${state.pushFolderPath}`);
   
@@ -782,7 +711,7 @@ async function handlePush() {
     const result = await window.claspui.pushProject({ folderPath: state.pushFolderPath });
     
     if (result.success) {
-      pushResultEl.classList.remove('pending');
+      pushResultEl.classList.remove('hidden');
       pushResultEl.classList.add('success');
       pushResultEl.innerHTML = `
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -794,7 +723,7 @@ async function handlePush() {
       addLog(`Push successful: ${result.filesPushed} files pushed`, 'success');
       showToast({ title: 'Push successful', message: `${result.filesPushed} files pushed to Apps Script`, type: 'success' });
     } else {
-      pushResultEl.classList.remove('pending');
+      pushResultEl.classList.remove('hidden');
       pushResultEl.classList.add('error');
       pushResultEl.innerHTML = `
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -809,7 +738,7 @@ async function handlePush() {
       showToast({ title: 'Push failed', message: result.error, type: 'error' });
     }
   } catch (error) {
-    pushResultEl.classList.remove('pending');
+    pushResultEl.classList.remove('hidden');
     pushResultEl.classList.add('error');
     pushResultEl.innerHTML = `
       <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -823,6 +752,7 @@ async function handlePush() {
     addLog(`Push error: ${error.message}`, 'error');
     showToast({ title: 'Error', message: error.message, type: 'error' });
   } finally {
+    ClaspUIKit.setBusy(elements.pushBtn);
     elements.pushBtn.disabled = false;
   }
 }
@@ -836,7 +766,7 @@ function showDownloadModal(projectName) {
   elements.downloadProjectName.textContent = projectName;
   elements.downloadSteps.innerHTML = '';
   elements.downloadError.classList.add('hidden');
-  elements.downloadCloseBtn.classList.add('hidden');
+  elements.downloadCloseBtn.textContent = 'Continue in background';
   elements.downloadOpenFolderBtn.classList.add('hidden');
   elements.downloadModal.classList.remove('hidden');
 }
@@ -850,7 +780,7 @@ function updateDownloadProgress(data) {
     <div class="download-step ${step.status}">
       <div class="step-indicator">
         ${step.status === 'running' 
-          ? '<div class="spinner" style="width:16px;height:16px;border-width:2px;"></div>'
+          ? '<span class="kit-spinner"></span>'
           : step.status === 'complete'
             ? '<svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3"><path d="M20 6L9 17l-5-5"/></svg>'
             : step.status === 'error'
@@ -870,14 +800,17 @@ function showDownloadError(error) {
   elements.downloadErrorText.textContent = error;
 }
 
-async function handleDownload(projectId, projectName) {
-  const backupDir = elements.backupDirInput?.value || elements.manualBackupDir?.value || state.backupDir || state.defaultDir;
+async function handleDownload(projectId, projectName, selectedDir) {
+  const backupDir = selectedDir || elements.backupDirInput?.value || state.backupDir || state.defaultDir;
 
   if (!backupDir) {
     showToast({ title: 'No backup directory', message: 'Please select a backup directory first', type: 'warning' });
     return;
   }
 
+  // One download runs at a time. Asking for another shows the one that is still running.
+  if (downloading) { elements.downloadModal.classList.remove('hidden');return; }
+  downloading = true;
   showDownloadModal(projectName);
   addLog(`Starting download: ${projectName}`);
 
@@ -897,20 +830,22 @@ async function handleDownload(projectId, projectName) {
         addLog(`Merged ${result.mergeResult.filesMerged} files into ${result.mergeResult.outputFileName}`, 'success');
       }
 
-      showToast({ title: 'Download complete!', message: `${projectName} - ${codeFilesCount} code files saved`, type: 'success' });
-      elements.downloadCloseBtn.classList.remove('hidden');
+      if (elements.downloadModal.classList.contains('hidden')) showToast({ title: 'Download complete', message: `${projectName}: ${codeFilesCount} code files saved`, type: 'success',
+        actions: [{ label: 'Open folder', icon: 'folder', run: () => window.claspui.openFolder(result.projectDir) }] });
       elements.downloadOpenFolderBtn.classList.remove('hidden');
     } else {
       addLog(`Download failed: ${result.error}`, 'error');
       showDownloadError(result.error);
       showToast({ title: 'Download failed', message: result.error, type: 'error' });
-      elements.downloadCloseBtn.classList.remove('hidden');
     }
+    return result;
   } catch (error) {
     addLog(`Download error: ${error.message}`, 'error');
     showDownloadError(error.message);
-    showToast({ title: 'Error', message: error.message, type: 'error' });
-    elements.downloadCloseBtn.classList.remove('hidden');
+    showToast({ title: 'Download failed', message: error.message, type: 'error' });
+  } finally {
+    downloading = false;
+    elements.downloadCloseBtn.textContent = 'Close';
   }
 }
 
@@ -919,7 +854,7 @@ async function handleDownload(projectId, projectName) {
 // ============================================================================
 
 async function handleLogin() {
-  await runSetupAction('login', 'Preparing Google sign-in...', () => window.claspui.login());
+  await runSetupAction('login', 'Preparing Google sign-in', () => window.claspui.login());
 }
 
 let activeSetupAction;
@@ -927,55 +862,65 @@ let activeSetupAction;
 async function runSetupAction(operation, message, invoke) {
   if (activeSetupAction) return;
   activeSetupAction = operation;
-  const progress = document.getElementById('setupProgress');
-  const label = document.getElementById('setupProgressMessage');
-  const errorMessage = document.getElementById('setupError');
-  errorMessage.hidden = true;
-  progress.hidden = false;
-  label.textContent = message;
-  elements.initActions.querySelectorAll('button').forEach(button => { button.disabled = true; });
-  updateStatusBadge('checking', operation === 'login' ? 'Signing in...' : 'Installing clasp...');
-
-  try {
-    const result = await invoke();
-    if (!result.success) throw new Error(result.error || 'Setup could not finish. Try again.');
-    await checkSystemStatus(true);
-  } catch (error) {
-    errorMessage.textContent = error.message;
-    errorMessage.hidden = false;
-    updateStatusBadge('disconnected', operation === 'login' ? 'Sign-in needed' : 'clasp setup needed');
-    renderInitActions();
-  } finally {
-    activeSetupAction = undefined;
-    progress.hidden = true;
+  const { button, setBusy, notice } = ClaspUIKit;
+  const buttons = [...elements.initScreen.querySelectorAll('.setup-actions button, .setup-skip button')];
+  for (const control of buttons) control.disabled = true;
+  if (buttons[0]) setBusy(buttons[0], message);
+  if (operation === 'login') {
+    const cancel = button('Cancel', async () => {
+      cancel.disabled = true;
+      const result = await window.claspui.cancelLogin().catch(() => ({}));
+      cancel.disabled = Boolean(result.success);
+    });
+    elements.setupActions.append(cancel);
   }
+  notice(elements.setupStatus, '');
+  claspConnections.google.set('checking', operation === 'login' ? 'signing in' : 'installing clasp');
+
+  let result;
+  try {
+    result = await invoke();
+  } catch (error) {
+    result = { detail: error.message };
+  }
+  if (result.success) await checkSystemStatus(true);
+  else {
+    void claspConnections.google.refresh();
+    renderSetup();
+    if (result.canceled) notice(elements.setupStatus, 'Sign-in canceled.');
+    else notice(elements.setupStatus, result.error || 'Try again.', { tone: 'error', code: result.detail,
+      title: result.title || (operation === 'login' ? 'You are not signed in yet' : 'clasp could not be installed') });
+  }
+  activeSetupAction = undefined;
 }
 
 /**
  * Handle logout with confirmation
  */
 async function handleLogout() {
+  if (!await ideConfirmLeave()) return;
   showConfirmModal(
-    'Confirm Logout',
-    'Are you sure you want to logout? You will need to authenticate again to access your projects.',
+    'Log out of Google?',
+    'You will need to sign in again to use your Apps Script projects.',
     async () => {
       addLog('Logging out...');
 
       try {
-        await window.claspui.logout();
+        const result = await window.claspui.logout();
+        if (!result.success) throw new Error(result.error || 'Google sign-out could not finish.');
         state.isLoggedIn = false;
         state.userEmail = null;
         state.projects = [];
         addLog('Logged out successfully', 'success');
         showToast({ title: 'Logged out', type: 'success' });
-        updateStatusBadge('disconnected', 'Disconnected');
+        claspConnections.google.show({ clasp: { installed: true }, login: { loggedIn: false } });
         showInitScreen();
       } catch (error) {
         addLog(`Logout error: ${error.message}`, 'error');
         showToast({ title: 'Error', message: error.message, type: 'error' });
       }
     },
-    'Logout',
+    'Log out',
     'Cancel',
     true // isDangerous - makes the button red
   );
@@ -1027,8 +972,10 @@ async function handleSaveDefaultDir() {
 
 async function checkSystemStatus(fromSetup = false) {
   if (activeSetupAction && fromSetup !== true) return;
-  document.getElementById('setupError').hidden = true;
-  updateStatusBadge('checking', 'Checking...');
+  ClaspUIKit.notice(elements.setupStatus, '');
+  state.setupCheck = 'checking';
+  if (!elements.initScreen.classList.contains('hidden') && fromSetup !== true) renderSetup();
+  claspConnections.google.set('checking', 'checking the connection');
   addLog('Checking system status...');
 
   try {
@@ -1036,10 +983,13 @@ async function checkSystemStatus(fromSetup = false) {
 
     state.claspInstalled = status.clasp.installed;
     state.claspVersion = status.clasp.version;
+    state.nodeReady = status.nodeReady;
+    state.setupCheck = status.clasp.timedOut ? 'failed' : null;
     state.isLoggedIn = status.login.loggedIn;
     state.userEmail = status.login.email;
     state.backupDir = status.backupDir;
     state.defaultDir = status.backupDir;
+    claspConnections.google.show(status);
 
     // Update all directory inputs
     if (elements.backupDirInput) elements.backupDirInput.value = state.backupDir;
@@ -1050,19 +1000,17 @@ async function checkSystemStatus(fromSetup = false) {
     addLog(`Login: ${state.isLoggedIn ? state.userEmail : 'not logged in'}`);
 
     if (!state.claspInstalled) {
-      updateStatusBadge('disconnected', 'clasp not found');
       showInitScreen();
     } else if (!state.isLoggedIn) {
-      updateStatusBadge('disconnected', 'Not logged in');
       showInitScreen();
     } else {
-      updateStatusBadge('connected', 'Connected');
       showDashboard();
       loadProjects();
     }
   } catch (error) {
     addLog(`Status check error: ${error.message}`, 'error');
-    updateStatusBadge('disconnected', 'Error');
+    claspConnections.google.fail();
+    state.setupCheck = 'failed';
     showInitScreen();
   }
 }
@@ -1083,8 +1031,13 @@ async function loadAppInfo() {
 // ============================================================================
 
 let ideEditor = null;
+let ideEmptyModel = null;
 let ideCurrentFilePath = null;
-let ideSaveTimer = null;
+let ideFileRequest = 0;
+const ideSaves = new Map(); // filePath -> { model, savedContent, savedVersion }
+let ideSaving = null;
+let ideMayClose = false;
+const ideTools = {};
 const ideFileModels = {}; // filePath -> monaco.editor.ITextModel, keeps undo/redo history per file
 
 function ideGetLanguage(filePath) {
@@ -1114,17 +1067,19 @@ function initMonaco() {
       noSemanticValidation: true
     });
 
+    // Own the placeholder model so Monaco keeps it when a project's first file replaces it.
+    ideEmptyModel = monaco.editor.createModel('// Open a project, then select a file from the Explorer to begin editing.','javascript');
     ideEditor = monaco.editor.create(elements.ideMonacoContainer, {
-      value: '// Open a project, then select a file from the Explorer to begin editing.',
-      language: 'javascript',
+      model: ideEmptyModel,
       theme: 'vs-dark',
       automaticLayout: true,
       minimap: { enabled: false },
+      scrollbar: { verticalScrollbarSize: 6, horizontalScrollbarSize: 6, useShadows: false },
+      overviewRulerBorder: false,
       fontSize: 13,
       fontFamily: "'JetBrains Mono', monospace",
       readOnly: true
     });
-
     // Monaco measures glyph widths at creation time. 'JetBrains Mono' loads
     // asynchronously via the Google Fonts <link>, so if it swaps in after that
     // measurement, the cached widths go stale and the cursor drifts from the
@@ -1135,85 +1090,187 @@ function initMonaco() {
   });
 }
 
+const ideIsUnsaved = save => save.model.getAlternativeVersionId() !== save.savedVersion;
+const ideUnsavedFiles = () => [...ideSaves].filter(([, save]) => ideIsUnsaved(save)).map(([filePath]) => filePath);
+
 function ideSetSaveStatus(status, text) {
-  if (!elements.ideSaveStatus) return;
-  elements.ideSaveStatus.textContent = text || '';
-  elements.ideSaveStatus.className = `ide-save-status ${status || ''}`;
+  elements.ideSaveStatus.textContent = text;
+  elements.ideSaveStatus.className = `ide-save-status ${status}`;
 }
 
-function ideAttachAutoSave(model, filePath) {
-  let initialLoad = true;
-  model.onDidChangeContent(() => {
-    if (initialLoad) {
-      initialLoad = false;
-      return;
-    }
-    ideSetSaveStatus('saving', 'Saving...');
-    clearTimeout(ideSaveTimer);
-    ideSaveTimer = setTimeout(async () => {
-      const result = await window.claspui.writeFile({ filePath, content: model.getValue() });
-      if (result.success) {
-        ideSetSaveStatus('saved', 'Saved');
-        setTimeout(() => ideSetSaveStatus('', ''), 2000);
-      } else {
-        ideSetSaveStatus('error', 'Error saving');
-        showToast({ title: 'Failed to save file', message: result.error, type: 'error' });
-        addLog(`IDE save error (${filePath}): ${result.error}`, 'error');
-      }
-    }, 1000);
+function ideInitTools() {
+  const { el, iconButton } = ClaspUIKit;
+  ideTools.undo = iconButton('undo', 'Undo (Ctrl+Z)', () => ideChangeHistory('undo'));
+  ideTools.redo = iconButton('redo', 'Redo (Ctrl+Y)', () => ideChangeHistory('redo'));
+  ideTools.save = iconButton('save', 'Save (Ctrl+S)', () => void ideSaveChanges());
+  elements.ideTools.append(ideTools.undo, ideTools.redo, el('span', null, 'ide-tools-divider'), ideTools.save);
+  ideUpdateTools();
+  document.addEventListener('keydown', event => {
+    if (!(event.ctrlKey || event.metaKey) || event.altKey || event.key.toLowerCase() !== 's' || !elements.ideView.classList.contains('active')) return;
+    event.preventDefault();
+    if (!document.querySelector('dialog[open]')) void ideSaveChanges();
   });
+  // Electron cancels the close without a prompt, so ClaspUI asks and then closes the window itself.
+  window.addEventListener('beforeunload', event => {
+    if (ideMayClose || (!ideSaving && !ideUnsavedFiles().length)) return;
+    event.preventDefault();
+    setTimeout(async () => {
+      ideMayClose = await ideConfirmLeave();
+      if (ideMayClose) window.close();
+    });
+  });
+}
+
+function ideChangeHistory(direction) {
+  ideEditor.focus();
+  ideEditor.trigger('toolbar', direction);
+}
+
+function ideUpdateTools() {
+  const model = ideCurrentFilePath ? ideFileModels[ideCurrentFilePath] : null;
+  const unsaved = new Set(ideUnsavedFiles());
+  ideTools.undo.disabled = !model?.canUndo();
+  ideTools.redo.disabled = !model?.canRedo();
+  ideTools.save.disabled = Boolean(ideSaving) || !unsaved.size;
+  ideTools.save.classList.toggle('ide-saving', Boolean(ideSaving));
+  if (ideSaving) ideSetSaveStatus('saving', 'Saving…');
+  else if (unsaved.size) ideSetSaveStatus('', unsaved.size === 1 ? 'Unsaved changes' : `Unsaved changes in ${unsaved.size} files`);
+  else if (elements.ideSaveStatus.className.includes('saving')) ideSetSaveStatus('saved', 'Saved');
+  else if (!model) ideSetSaveStatus('', '');
+  elements.ideFileTree.querySelectorAll('[data-path]').forEach(row => row.classList.toggle('unsaved', unsaved.has(row.dataset.path)));
+}
+
+async function ideWriteFile(filePath, save) {
+  const version = save.model.getAlternativeVersionId();
+  const content = save.model.getValue();
+  try {
+    const result = await window.claspui.writeFile({ filePath, content });
+    if (!result.success) throw new Error(result.error);
+    Object.assign(save, { savedContent: content, savedVersion: version });
+  } catch (error) {
+    showToast({ title: `Could not save ${filePath.split(/[\\/]/).pop()}`, message: error.message, type: 'error' });
+  }
+}
+
+/** Saves every changed file. Resolves to true when nothing is left unsaved. */
+async function ideSaveChanges() {
+  while (ideSaving) await ideSaving;
+  const changed = [...ideSaves].filter(([, save]) => ideIsUnsaved(save));
+  if (!changed.length) return true;
+  // The short wait keeps the icon's saving pulse visible when the disk is fast.
+  ideSaving = Promise.all([new Promise(resolve => setTimeout(resolve, 500)), ...changed.map(([filePath, save]) => ideWriteFile(filePath, save))]);
+  ideUpdateTools();
+  await ideSaving;
+  ideSaving = null;
+  ideUpdateTools();
+  return !ideUnsavedFiles().length;
+}
+
+function ideDiscardChanges() {
+  for (const save of ideSaves.values()) {
+    if (!ideIsUnsaved(save)) continue;
+    save.model.setValue(save.savedContent);
+    save.savedVersion = save.model.getAlternativeVersionId();
+  }
+  ideUpdateTools();
+}
+
+/** Asks what to do with unsaved changes. Resolves to true when it is safe to leave the files. */
+async function ideConfirmLeave(opener) {
+  if (ideSaving) await ideSaving;
+  const files = ideUnsavedFiles();
+  if (!files.length) return true;
+  if (document.getElementById('ideUnsavedDialog')) return false;
+  const { el, button, openDialog } = ClaspUIKit;
+  const dialog = el('dialog', null, 'kit-dialog ide-unsaved-dialog');
+  dialog.id = 'ideUnsavedDialog';
+  const title = el('h3', 'Save your changes?');
+  title.id = 'ideUnsavedTitle';
+  dialog.setAttribute('aria-labelledby', title.id);
+  const list = el('ul');
+  list.append(...files.map(filePath => el('li', filePath.split(/[\\/]/).pop())));
+  const actions = el('div', null, 'ide-open-actions');
+  actions.append(...[['Cancel', 'cancel'], ['Discard changes', 'discard'], ['Save', 'save']].map(([label, value]) =>
+    button(label, () => dialog.close(value), { className: value === 'save' ? 'kit-button-primary' : '' })));
+  dialog.append(title, el('p', 'These files have changes that are not saved yet:'), list, actions);
+  document.body.append(dialog);
+  openDialog(dialog, opener);
+  actions.lastElementChild.focus();
+  await new Promise(resolve => dialog.addEventListener('close', resolve, { once: true }));
+  dialog.remove();
+  if (dialog.returnValue === 'discard') ideDiscardChanges();
+  return dialog.returnValue === 'discard' || (dialog.returnValue === 'save' && await ideSaveChanges());
 }
 
 async function ideOpenFile(filePath, fileName) {
   if (!ideEditor) return;
+  const request = ++ideFileRequest;
+  const model = ideFileModels[filePath];
+  if (model) {
+    ideShowFile(model, filePath, fileName);
+    return;
+  }
 
+  try {
+    const result = await window.claspui.readFile(filePath);
+    if (request !== ideFileRequest) return;
+    if (!result.success) throw new Error(result.error);
+    ideShowFile(ideCreateFileModel(filePath, result.content), filePath, fileName);
+  } catch (error) {
+    if (request === ideFileRequest) showToast({ title: 'Error reading file', message: error.message, type: 'error' });
+  }
+}
+
+function ideShowFile(model, filePath, fileName) {
   elements.ideCurrentFileName.textContent = fileName;
   ideCurrentFilePath = filePath;
-  ideEditor.updateOptions({ readOnly: false });
-
-  // Reuse the cached model (if this file was already opened) so the user's
-  // undo/redo history for it is preserved when switching between files.
-  if (ideFileModels[filePath]) {
-    ideEditor.setModel(ideFileModels[filePath]);
-    return;
-  }
-
-  const result = await window.claspui.readFile(filePath);
-  if (!result.success) {
-    showToast({ title: 'Error reading file', message: result.error, type: 'error' });
-    addLog(`IDE read error (${filePath}): ${result.error}`, 'error');
-    return;
-  }
-
-  const model = monaco.editor.createModel(result.content, ideGetLanguage(filePath), monaco.Uri.file(filePath));
-  ideAttachAutoSave(model, filePath);
-  ideFileModels[filePath] = model;
   ideEditor.setModel(model);
+  ideEditor.updateOptions({ readOnly: false });
+  ideUpdateTools();
+}
+
+function ideCreateFileModel(filePath, content) {
+  const model = monaco.editor.createModel(content, ideGetLanguage(filePath), monaco.Uri.file(filePath));
+  ideSaves.set(filePath, { model, savedContent: content, savedVersion: model.getAlternativeVersionId() });
+  model.onDidChangeContent(ideUpdateTools);
+  ideFileModels[filePath] = model;
+  return model;
 }
 
 function ideDisposeModels() {
+  ideFileRequest++;
+  ideEditor?.setModel(ideEmptyModel);
+  ideSaves.clear();
   Object.values(ideFileModels).forEach(model => model.dispose());
   Object.keys(ideFileModels).forEach(key => delete ideFileModels[key]);
   ideCurrentFilePath = null;
+  ideUpdateTools();
 }
 
 async function ideLoadDirectory(dirPath, container) {
-  const result = await window.claspui.readDir(dirPath);
-
-  if (!result.success) {
-    container.innerHTML = `<p class="ide-file-tree-empty">Error: ${result.error}</p>`;
-    addLog(`IDE directory read error (${dirPath}): ${result.error}`, 'error');
-    return;
+  try {
+    const result = await window.claspui.readDir(dirPath);
+    if (!container.isConnected) return;
+    if (!result.success) throw new Error(result.error);
+    ideRenderDirectory(result.items, container);
+  } catch (error) {
+    if (container.isConnected) {
+      container.dataset.loaded = 'false';
+      container.textContent = error.message;
+    }
   }
+}
 
-  if (result.items.length === 0) {
+function ideRenderDirectory(items, container) {
+  if (!items.length) {
     container.innerHTML = `<p class="ide-file-tree-empty">Empty folder</p>`;
     return;
   }
 
   container.innerHTML = '';
-  result.items.forEach(item => {
-    const row = document.createElement('div');
+  items.forEach(item => {
+    const row = document.createElement('button');
+    row.type = 'button';
     row.className = `ide-file-item ${item.isDirectory ? 'dir' : 'file'}`;
     row.innerHTML = `
       <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -1221,11 +1278,14 @@ async function ideLoadDirectory(dirPath, container) {
           ? '<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V7z"/>'
           : '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14,2 14,8 20,8"/>'}
       </svg>
-      <span>${item.name}</span>
+      <span></span>
     `;
+    row.querySelector('span').textContent = item.name;
+    if (!item.isDirectory) row.dataset.path = item.path;
     container.appendChild(row);
 
     if (item.isDirectory) {
+      row.setAttribute('aria-expanded', 'false');
       const childContainer = document.createElement('div');
       childContainer.className = 'ide-file-children hidden';
       childContainer.dataset.loaded = 'false';
@@ -1235,9 +1295,11 @@ async function ideLoadDirectory(dirPath, container) {
         const isHidden = childContainer.classList.contains('hidden');
         if (!isHidden) {
           childContainer.classList.add('hidden');
+          row.setAttribute('aria-expanded', 'false');
           return;
         }
         childContainer.classList.remove('hidden');
+        row.setAttribute('aria-expanded', 'true');
         if (childContainer.dataset.loaded === 'false') {
           childContainer.dataset.loaded = 'true';
           await ideLoadDirectory(item.path, childContainer);
@@ -1253,98 +1315,181 @@ async function ideLoadDirectory(dirPath, container) {
   });
 }
 
-async function ideOpenFolderInEditor(folderPath) {
+async function ideCloseProject() {
+  const button = elements.ideCloseProjectBtn;
+  if (button.disabled) return;
+  button.disabled = true;
+  const canClose = await ideConfirmLeave(button);
+  button.disabled = false;
+  if (!canClose) return;
   ideDisposeModels();
-  if (ideEditor) {
-    ideEditor.setValue('// Select a file from the Explorer to begin editing.');
-    ideEditor.updateOptions({ readOnly: true });
-  }
+  ideEmptyModel.setValue('// Open a project, then select a file from the Explorer to begin editing.');
   elements.ideCurrentFileName.textContent = 'No file selected';
-  ideSetSaveStatus('', '');
-
-  const folderName = folderPath.split(/[\\/]/).pop();
-  elements.ideProjectLabel.textContent = folderName;
-  elements.ideProjectName.textContent = folderPath;
-
-  await ideLoadDirectory(folderPath, elements.ideFileTree);
-  addLog(`IDE project opened: ${folderPath}`, 'success');
+  elements.ideProjectLabel.textContent = 'No project opened';
+  elements.ideProjectName.textContent = '';
+  elements.ideFileTree.replaceChildren(ClaspUIKit.el('p', 'Open a project folder to browse its files', 'ide-file-tree-empty'));
+  const mapperFolder = document.getElementById('mapperUseIdeFolder');
+  mapperFolder.checked = false;
+  mapperFolder.disabled = true;
+  button.hidden = elements.ideTools.hidden = true;
+  elements.ideOpenProjectBtn.focus();
 }
 
-async function handleIdeOpenProject() {
-  const result = await window.claspui.ideSelectFolder();
-  if (result.canceled) return;
-  if (!result.success) {
-    showToast({ title: 'Could not open project', message: result.error, type: 'error' });
-    addLog(`IDE open project error: ${result.error}`, 'error');
-    return;
+function ideOpenInEditor(project, content) {
+  ideDisposeModels();
+  ideEmptyModel.setValue('// Select a file from the Explorer to begin editing.');
+  ideEditor.updateOptions({ readOnly: true });
+  elements.ideCurrentFileName.textContent = 'No file selected';
+  elements.ideProjectLabel.textContent = project.name;
+  elements.ideProjectName.textContent = project.path;
+  elements.ideCloseProjectBtn.hidden = elements.ideTools.hidden = false;
+  const mapperFolder = document.getElementById('mapperUseIdeFolder');
+  mapperFolder.disabled = project.kind !== 'folder';
+  if (mapperFolder.disabled) mapperFolder.checked = false;
+  if (project.kind === 'file') {
+    ideRenderDirectory([{ name: project.name, path: project.path }], elements.ideFileTree);
+    elements.ideFileTree.querySelector('.ide-file-item').classList.add('active');
+    ideShowFile(ideCreateFileModel(project.path, content.content), project.path, project.name);
+  } else {
+    ideRenderDirectory(content.items, elements.ideFileTree);
+  }
+}
+
+function initIdeOpenChooser() {
+  const get = id => document.getElementById(id);
+  const dialog = get('ideOpenDialog');
+  const form = get('ideOpenForm');
+  const source = get('ideOpenSource');
+  const picker = ClaspUIKit.combobox({ label: 'Apps Script project', placeholder: 'Search by name or Script ID', empty: 'No Apps Script projects found.',
+    onSelect: () => update(), onRefresh: () => { chooser.loaded = false; void loadProjects(chooser); } });
+  get('ideProjectPicker').append(picker.root);
+  const input = get('ideScriptIdInput');
+  const status = get('ideOpenStatus');
+  const submit = get('ideSubmitOpen');
+  const file = get('ideChooseFile');
+  const folder = get('ideChooseFolder');
+  let chooser;
+
+  const current = session => chooser === session && dialog.open;
+
+  function update() {
+    const { busy } = chooser;
+    source.disabled = input.disabled = file.disabled = folder.disabled = busy;
+    picker.setDisabled(busy || (chooser.loading && !chooser.projects.length));
+    for (const group of dialog.querySelectorAll('[data-ide-source]')) group.hidden = group.dataset.ideSource !== source.value;
+    submit.hidden = source.value === 'local';
+    submit.disabled = busy || (source.value === 'account' ? !picker.value : !input.value.trim());
   }
 
-  await ideOpenFolderInEditor(result.path);
-}
+  function renderProjects() {
+    picker.setItems(chooser.projects.map(project => ({ value: project.id, label: project.name || 'Untitled project', hint: `ID ${project.id.slice(0, 6)}…${project.id.slice(-6)}` })));
+    picker.setBusy(Boolean(chooser.loading));
+    picker.setError(chooser.error);
+    update();
+  }
 
-function handleIdeOpenById() {
-  showModal('Open by Script ID', `
-    <div class="form-group">
-      <label>Apps Script ID or editor URL</label>
-      <input type="text" id="ideScriptIdInput" placeholder="Paste Script ID or script editor URL" />
-    </div>
-    <p class="form-hint">The project will be pulled into your default backup directory and opened in the editor.</p>
-  `, [
-    { text: 'Cancel' },
-    {
-      text: 'Pull & Open',
-      primary: true,
-      keepOpen: true,
-      action: () => {
-        const input = document.getElementById('ideScriptIdInput')?.value.trim();
-        if (!input) {
-          showToast({ title: 'Script ID required', message: 'Enter a Script ID or editor URL', type: 'warning' });
-          addLog('IDE open by Script ID: no input provided', 'warning');
-          return;
-        }
-        hideModal('customModal');
-        pullAndOpenInIde(input);
+  async function loadProjects(session) {
+    if (session.loaded) return;
+    session.loaded = true;
+    session.error = '';
+    if (!state.isLoggedIn) {
+      session.error = 'Connect Google in setup to list projects. You can open an existing backup by Script ID or choose local files.';
+      renderProjects();
+      return;
+    }
+    session.loading = true;
+    renderProjects();
+    try {
+      const result = await window.claspui.listProjects();
+      if (!current(session)) return;
+      if (!result.success) throw new Error(result.error);
+      session.projects = result.projects.filter(project => typeof project.id === 'string' && typeof project.name === 'string');
+    } catch (error) {
+      if (current(session)) session.error = error.message || 'Could not list Apps Script projects.';
+    } finally {
+      if (current(session)) {
+        session.loading = false;
+        renderProjects();
       }
     }
-  ]);
-
-  // showModal doesn't support autofocus declaratively, so do it post-render
-  setTimeout(() => document.getElementById('ideScriptIdInput')?.focus(), 0);
-}
-
-async function pullAndOpenInIde(input) {
-  if (!state.backupDir && !state.defaultDir) {
-    showToast({ title: 'No default directory set', message: 'Set a default backup directory in Settings first', type: 'warning' });
-    addLog('IDE open by Script ID: no default backup directory set', 'warning');
-    return;
   }
 
-  const validation = await window.claspui.validateScriptId(input);
-  if (!validation.success) {
-    showToast({ title: 'Invalid Script ID', message: validation.error || 'Could not validate this Script ID', type: 'error' });
-    addLog(`IDE open by Script ID: invalid Script ID (${input}): ${validation.error || 'validation failed'}`, 'error');
-    return;
+  function close(cancel) {
+    const session = chooser;
+    if (!session) return;
+    chooser = undefined;
+    if (cancel && session.requestId) void window.claspui.ideCancelOpen(session.requestId).catch(() => {});
+    if (dialog.open) dialog.close();
+    if (session.opener.isConnected) session.opener.focus({ preventScroll: true });
   }
 
-  const scriptId = validation.scriptId;
-  let projectName = `Project_${scriptId.slice(0, 8)}`;
-  const nameResult = await window.claspui.getProjectName(scriptId);
-  if (nameResult.success && nameResult.name) {
-    projectName = nameResult.name;
+  async function openProject(work, message, requestId) {
+    const session = chooser;
+    if (!session || session.busy) return;
+    if (!ideEditor) {
+      status.textContent = 'The editor is still loading. Try again when it is ready.';
+      return;
+    }
+    session.requestId = requestId;
+    session.busy = true;
+    ClaspUIKit.notice(status, message, { tone: 'busy' });
+    update();
+    try {
+      const project = await work();
+      if (!current(session) || project.canceled) return;
+      if (!project.success) throw new Error(project.error);
+      const content = await (project.kind === 'file' ? window.claspui.readFile(project.path) : window.claspui.readDir(project.path));
+      if (!current(session)) return;
+      if (!content.success) throw new Error(content.error);
+      if (!await ideConfirmLeave(submit) || !current(session)) return;
+      ideOpenInEditor(project, content);
+      close(false);
+    } catch (error) {
+      if (current(session)) ClaspUIKit.notice(status, error.message || 'Try again.', { tone: 'error', title: 'This project could not be opened' });
+    } finally {
+      if (current(session)) {
+        if (status.dataset.tone === 'busy') ClaspUIKit.notice(status, '');
+        session.busy = false;
+        session.requestId = undefined;
+        update();
+      }
+    }
   }
 
-  await handleDownload(scriptId, projectName);
-
-  if (!currentDownloadDir) return;
-
-  const registerResult = await window.claspui.ideOpenPath(currentDownloadDir);
-  if (!registerResult.success) {
-    showToast({ title: 'Could not open in editor', message: registerResult.error, type: 'error' });
-    addLog(`IDE open by Script ID: could not register folder (${currentDownloadDir}): ${registerResult.error}`, 'error');
-    return;
-  }
-
-  await ideOpenFolderInEditor(registerResult.path);
+  ideInitTools();
+  elements.ideCloseProjectBtn.addEventListener('click', () => void ideCloseProject());
+  elements.ideOpenProjectBtn.addEventListener('click', event => {
+    if (dialog.open) return;
+    chooser = { opener: event.currentTarget, projects: state.isLoggedIn ? state.projects : [], busy: false };
+    source.value = state.isLoggedIn ? 'account' : 'local';
+    input.value = '';
+    picker.setValue(null);
+    ClaspUIKit.notice(status, '');
+    renderProjects();
+    ClaspUIKit.openDialog(dialog, event.currentTarget);
+    source.focus();
+    if (source.value === 'account') void loadProjects(chooser);
+  });
+  get('ideCancelOpen').addEventListener('click', () => close(true));
+  dialog.addEventListener('cancel', event => { event.preventDefault(); close(true); });
+  dialog.addEventListener('close', () => { if (!dialog.open) close(true); });
+  source.addEventListener('change', () => {
+    ClaspUIKit.notice(status, '');
+    update();
+    if (source.value === 'account') void loadProjects(chooser);
+  });
+  input.addEventListener('input', update);
+  file.addEventListener('click', () => void openProject(() => window.claspui.ideSelectLocal('file'), 'Choosing a file…'));
+  folder.addEventListener('click', () => void openProject(() => window.claspui.ideSelectLocal('folder'), 'Choosing a folder…'));
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    if (submit.hidden || submit.disabled) return;
+    const requestId = crypto.randomUUID();
+    const selected = source.value === 'account' ? chooser.projects.find(project => project.id === picker.value) : null;
+    const options = { requestId, project: selected?.id || input.value.trim(), name: selected?.name,
+      backupDir: elements.backupDirInput?.value || elements.manualBackupDir?.value || state.backupDir || state.defaultDir };
+    void openProject(() => window.claspui.ideOpenAppsProject(options), 'Finding an existing backup or downloading the project…', requestId);
+  });
 }
 
 // ============================================================================
@@ -1354,13 +1499,42 @@ async function pullAndOpenInIde(input) {
 function initEventListeners() {
   // Navigation
   elements.navItems.forEach(item => {
-    item.addEventListener('click', () => switchView(item.dataset.view));
+    item.addEventListener('click', async () => {
+      const leavesEditor = elements.ideView.classList.contains('active') && item.dataset.view !== 'ide';
+      if (!leavesEditor || await ideConfirmLeave(item)) switchView(item.dataset.view);
+    });
   });
 
-  // Logout - with confirmation
-  if (elements.logoutBtn) {
-    elements.logoutBtn.addEventListener('click', handleLogout);
+  for (const type of ['online', 'offline']) window.addEventListener(type, () => {
+    if (!activeSetupAction && !elements.initScreen.classList.contains('hidden')) void checkSystemStatus();
+  });
+
+  // Title bar menu. Keeping focus in place lets Edit commands reach the open text field.
+  const appMenuBtn = document.getElementById('appMenuBtn');
+  appMenuBtn.addEventListener('mousedown', event => event.preventDefault());
+  appMenuBtn.addEventListener('click', () => {
+    const { left, bottom } = appMenuBtn.getBoundingClientRect();
+    void window.claspui.showMenu({ x: left, y: bottom + 4 });
+  });
+
+  // The collapsed sidebar shows only icons, so each one gets its name as a hint.
+  const sidebarToggle = document.getElementById('sidebarToggle');
+  function collapseSidebar(collapsed) {
+    elements.dashboardScreen.classList.toggle('sidebar-collapsed', collapsed);
+    sidebarToggle.replaceChildren(ClaspUIKit.icon(collapsed ? 'sidebarOpen' : 'sidebarClose'));
+    sidebarToggle.setAttribute('aria-expanded', String(!collapsed));
+    ClaspUIKit.setHint(sidebarToggle, collapsed ? 'Expand sidebar' : 'Collapse sidebar');
+    for (const item of elements.navItems) {
+      if (collapsed) item.dataset.hint = item.textContent.trim();
+      else delete item.dataset.hint;
+    }
   }
+  collapseSidebar(localStorage.getItem('claspui-sidebar') === 'collapsed');
+  sidebarToggle.addEventListener('click', () => {
+    const collapsed = !elements.dashboardScreen.classList.contains('sidebar-collapsed');
+    localStorage.setItem('claspui-sidebar', collapsed ? 'collapsed' : 'open');
+    collapseSidebar(collapsed);
+  });
 
   // Search
   if (elements.searchInput) {
@@ -1437,13 +1611,7 @@ function initEventListeners() {
   }
 
   // IDE - Open Project
-  if (elements.ideOpenByIdBtn) {
-    elements.ideOpenByIdBtn.addEventListener('click', handleIdeOpenById);
-  }
-
-  if (elements.ideOpenProjectBtn) {
-    elements.ideOpenProjectBtn.addEventListener('click', handleIdeOpenProject);
-  }
+  initIdeOpenChooser();
 
   // Settings - Default directory
   if (elements.defaultDirSelectBtn) {
@@ -1460,11 +1628,14 @@ function initEventListeners() {
       if (!btn) return;
 
       const action = btn.dataset.action;
+      const scriptId = btn.closest('.project-card')?.dataset.id;
+      const project = state.projects.find(item => item.id === scriptId);
+      if (!project) return;
 
       if (action === 'open') {
-        window.claspui.openExternal(btn.dataset.url);
+        window.claspui.openExternal(project.url);
       } else if (action === 'download') {
-        handleDownload(btn.dataset.id, btn.dataset.name);
+        handleDownload(project.id, project.name);
       }
     });
   }
@@ -1483,9 +1654,7 @@ function initEventListeners() {
   }
   if (elements.downloadModal) {
     elements.downloadModal.querySelector('.modal-backdrop')?.addEventListener('click', () => {
-      if (!elements.downloadCloseBtn.classList.contains('hidden')) {
-        hideDownloadModal();
-      }
+      hideDownloadModal();
     });
   }
 
@@ -1502,6 +1671,16 @@ function initEventListeners() {
       }
     });
   }
+
+  // Copy logs
+  const copyLogsBtn = document.getElementById('copyLogsBtn');
+  copyLogsBtn.addEventListener('click', async () => {
+    await ClaspUIKit.copyFrom(copyLogsBtn, () => state.debugLogs.join('\n') || 'No logs yet.');
+    if (!copyLogsBtn.classList.contains('kit-copied')) return;
+    copyLogsBtn.textContent = 'Copied';
+    setTimeout(() => { copyLogsBtn.textContent = 'Copy logs'; }, 1400);
+  });
+  window.claspui.onDebugLog(({ message, type }) => addLog(message, type));
 
   // Clear logs
   if (elements.clearLogsBtn) {
@@ -1524,17 +1703,27 @@ function initEventListeners() {
 }
 
 async function handleAutoInstall() {
-  await runSetupAction('install', 'Preparing clasp installation...', () => window.claspui.installClasp());
+  await runSetupAction('install', 'Preparing the installation', () => window.claspui.installClasp());
 }
 
 // ============================================================================
 // INITIALIZATION
 // ============================================================================
 
+for (const slot of document.querySelectorAll('[data-info]')) slot.replaceWith(ClaspUIKit.infoIcon(slot.dataset.info));
+for (const content of document.querySelectorAll('[data-help]')) {
+  const { iconButton, infoDialog, openDialog } = ClaspUIKit;
+  const title = content.dataset.help;
+  const dialog = infoDialog(title, content.children);
+  content.parentElement.querySelector('.page-header').append(iconButton('help', title, event => openDialog(dialog, event.currentTarget)));
+  content.replaceWith(dialog);
+}
+
 document.addEventListener('DOMContentLoaded', () => {
   initEventListeners();
   window.claspui.onSetupProgress(({ operation, message }) => {
-    if (operation === activeSetupAction) document.getElementById('setupProgressMessage').textContent = message;
+    const running = elements.setupActions.querySelector('[aria-busy=true]');
+    if (operation === activeSetupAction && running) ClaspUIKit.setBusy(running, message);
   });
   initMonaco();
   loadAppInfo();

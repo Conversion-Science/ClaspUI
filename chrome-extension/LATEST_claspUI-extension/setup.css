@@ -49,3 +49,31 @@ a { color: #bbd0ff; text-underline-offset: 3px; }
 
 .policy main { display: block; width: min(100%, 760px); }
 .policy li + li { margin-top: 12px; }
+#github-form[hidden], #github-change[hidden], #github-disconnect[hidden] { display:none; }
+
+[hidden] { display:none !important; }
+.extension-home {
+  --bg-secondary:#192338;
+  --text-primary:#edf3ff;
+  --accent-primary:#bbd0ff;
+  --border-color:#657491;
+  --error:#ffb1ad;
+  color-scheme:dark;
+}
+.home-header,.home-actions { grid-column:1 / -1; }
+.home-header { display:flex;align-items:center;gap:16px; }
+.home-header p { margin:0; }
+.home-actions { margin:24px 0;align-items:center;gap:10px; }
+.home-actions a { border:1px solid #657491;border-radius:8px;padding:9px 15px;text-decoration:none; }
+.home-actions a:hover,.home-actions a:focus-visible { background:#263552; }
+.extension-home h2 { margin-block:0;font-size:21px; }
+@media (min-width:800px) {
+  .home-actions { margin:0; }
+  .extension-home #github { align-self:start; }
+}
+#setup-close { justify-self:end; align-self:start; margin-bottom:8px; }
+.claspui-feedback { margin:16px 0; }
+.claspui-feedback[data-state='error'] { color:#ffb1ad; border-inline-start:3px solid currentColor; padding-inline-start:.65rem; }
+.claspui-feedback details { margin-top:.3rem; }
+#github-device { margin-block:1rem; padding:.75rem; border:1px solid #657491; border-radius:8px; }
+#github-device a, #github-install { margin-inline:.4em; }

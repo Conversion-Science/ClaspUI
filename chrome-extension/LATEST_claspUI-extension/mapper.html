@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en" class="claspui-page">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>ClaspUI Code Mapper</title>
+  <link rel="stylesheet" href="ui-kit.css">
+  <link rel="stylesheet" href="theme.css">
+  <link rel="stylesheet" href="page.css">
+  <link rel="stylesheet" href="mapper-ui.css">
+  <link rel="stylesheet" href="mapper-ai.css">
+</head>
+<body class="mapper-page">
+  <div class="title-bar"><div class="app-logo"><img src="icons/logo-white.svg" alt="" width="22" height="22">ClaspUI</div></div>
+  <main class="page">
+    <header class="page-header">
+      <h1>Code Mapper</h1>
+      <div id="page-actions" class="page-actions"></div>
+    </header>
+    <div id="status"></div>
+    <section id="snapshot" class="mapper-snapshot" aria-label="Captured snapshot" hidden></section>
+    <section id="empty" class="mapper-empty" hidden></section>
+    <section id="workspace" aria-label="Local code analysis" hidden></section>
+    <input id="open" type="file" accept=".json,application/json" hidden>
+  </main>
+  <script src="mapper-sources.js"></script>
+  <script src="status-ui.js"></script>
+  <script src="ui-kit.js"></script>
+  <script src="extension-ui.js"></script>
+  <script src="mapper-ui.js"></script>
+  <script src="mapper-ai.js"></script>
+  <script src="mapper-ai-ui.js"></script>
+  <script src="mapper-vendor/jspdf.umd.min.js"></script>
+  <script src="mapper-vendor/fflate.umd.js"></script>
+  <script src="mapper-export.js"></script>
+  <script src="mapper-export-ui.js"></script>
+  <script src="mapper-viewer.js"></script>
+</body>
+</html>

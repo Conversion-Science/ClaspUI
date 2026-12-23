@@ -1,0 +1,68 @@
+/* Desktop colors for the extension's own pages and for the dialogs it opens on other websites. */
+.claspui-page, .claspui-dialog, .claspui-toast {
+  --bg-primary: #0f1419;
+  --bg-secondary: #151b23;
+  --bg-tertiary: #1c2530;
+  --bg-elevated: #232d3b;
+  --bg-hover: #2a3544;
+  --text-primary: #f0f3f6;
+  --text-secondary: #8b949e;
+  --accent-primary: #4493f8;
+  --success: #3fb950;
+  --warning: #d29922;
+  --error: #f85149;
+  --border-default: #30363d;
+  --border-muted: #21262d;
+  --kit-surface: var(--bg-secondary);
+  --kit-raised: var(--bg-tertiary);
+  --kit-hover: var(--bg-hover);
+  --kit-text: var(--text-primary);
+  --kit-muted: var(--text-secondary);
+  --kit-border: var(--border-default);
+  --kit-accent: var(--accent-primary);
+  --kit-success: var(--success);
+  color-scheme: dark;
+  color: var(--text-primary);
+  font: 14px/1.5 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+}
+:is(.claspui-page, .claspui-dialog) [hidden] { display: none !important; }
+:where(.claspui-page) :is(h1, h2, h3, p) { margin: 0; }
+.claspui-dialog :where(h1, h2, h3, p) { margin: 0; }
+
+.claspui-dialog h3 { display: flex; align-items: center; gap: 9px; font-size: 16px; font-weight: 600; line-height: 1.5; }
+.claspui-dialog h3 > .kit-icon { color: var(--accent-primary); }
+.claspui-dialog > .kit-dialog-header { align-items: flex-start; }
+.claspui-dialog-name { display: flex; align-items: center; gap: 2px; min-block-size: 28px; color: var(--text-secondary); font-size: 13px; overflow-wrap: anywhere; }
+.claspui-dialog-name .kit-icon-button { inline-size: 28px; min-block-size: 28px; }
+.claspui-dialog-tools { display: flex; flex: none; gap: 4px; margin-block-start: -4px; }
+
+.connection { position: relative; }
+.connection-dot { position: absolute; inset-inline-end: 2px; inset-block-end: 2px; inline-size: 12px; block-size: 12px; box-sizing: border-box; border: 2px solid var(--bg-secondary); border-radius: 50%; transition: background-color .2s; }
+.connection[data-state=unknown] .connection-dot { display: none; }
+.connection[data-state=connected] .connection-dot { background: var(--success); }
+.connection[data-state=disconnected] .connection-dot { background: var(--error); }
+.connection[data-state=error] .connection-dot { background: var(--error); border-radius: 3px; }
+.connection[data-state=checking] .connection-dot { background: var(--warning); animation: connection-pulse 1.2s ease infinite; }
+@keyframes connection-pulse { 50% { opacity: .4; } }
+.kit-popup.connection-panel { inline-size: min(320px, calc(100vw - 24px)); padding: 16px; }
+.connection-panel h3 { font-size: 14px; }
+.connection-panel p { color: var(--text-secondary); overflow-wrap: anywhere; }
+.connection-content, .connection-field { display: grid; gap: 8px; }
+.connection-content { margin-block-start: 16px; }
+.connection-content:not(:has(> :not([hidden]))) { display: none; }
+.connection-content > .kit-button { justify-self: start; }
+.connection-panel .kit-notice { flex-wrap: wrap; margin-block-start: 16px; }
+.claspui-warning { display: flex; align-items: flex-start; gap: 9px; padding: 11px 13px; border: 1px solid rgb(210 153 34 / 40%); border-radius: 9px; background: rgb(210 153 34 / 10%); color: #e3b341; overflow-wrap: anywhere; }
+.claspui-warning > .kit-icon { margin-block-start: .18em; }
+
+@media (prefers-reduced-motion: reduce) {
+  .connection-dot { animation: none !important; transition: none; }
+}
+
+.claspui-toast { position: fixed; inset: auto 20px 20px auto; margin: 0; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; max-inline-size: min(400px, calc(100vw - 40px)); padding: 12px 16px; box-sizing: border-box; border: 1px solid var(--border-default); border-radius: 10px; background: var(--bg-secondary); box-shadow: 0 8px 24px rgb(0 0 0 / 40%); animation: claspui-toast-in .2s ease; }
+.claspui-toast > .kit-notice { align-self: center; }
+.claspui-toast > .kit-notice[data-tone=error] { padding: 0; border: 0; background: none; }
+.claspui-toast > .kit-icon-button { margin: -4px -8px 0 0; }
+.claspui-toast-actions { margin-inline-start: -8px; grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 8px; }
+@keyframes claspui-toast-in { from { opacity: 0; transform: translateY(8px); } }
+@media (prefers-reduced-motion: reduce) { .claspui-toast { animation: none; } }
