@@ -6,6 +6,7 @@
 
 const { app, BrowserWindow, ipcMain, dialog, shell, protocol, net } = require('electron');
 const path = require('path');
+
 const fs = require('fs');
 const { pathToFileURL } = require('url');
 const { exec, spawn } = require('child_process');
@@ -1091,6 +1092,7 @@ ipcMain.handle('app:getInfo', () => {
 // used to read or write arbitrary paths on disk (path traversal) since fs
 // access is otherwise fully attacker/typo-controlled from the renderer.
 const ideProjectRoots = new Set();
+const mapperPickedRoots = new Set();
 
 function resolveIdePath(targetPath) {
   const resolved = path.resolve(targetPath);
@@ -1108,6 +1110,7 @@ ipcMain.handle('ide:selectFolder', async () => {
 
   const folderPath = path.resolve(result.filePaths[0]);
   ideProjectRoots.add(folderPath);
+  mapperPickedRoots.add(folderPath);
   return { success: true, path: folderPath };
 });
 
@@ -1164,5 +1167,186 @@ ipcMain.handle('fs:writeFile', async (event, { filePath, content }) => {
     return { success: true };
   } catch (error) {
     return { success: false, error: error.message };
+  }
+});
+
+const { ghToken, signInGithub, localFiles } = require('./mapper-desktop');
+const mapper = require('./mapper-sources');
+let mapperSnapshot;
+let mapperSnapshotId;
+let mapperBusy = false;
+
+function mapperResult(work) {
+  return async (event, value) => {
+    if (mapperBusy) return { success: false, error: 'Another Code Mapper operation is running.' };
+    mapperBusy = true;
+    try {
+      return { success: true, ...await work(event, value) };
+    } catch (error) {
+      return { success: false, error: error.message || 'Code Mapper could not complete the operation.' };
+    } finally {
+      mapperBusy = false;
+    }
+  };
+}
+
+async function mapperGithubSession(method) {
+  const token = method === 'cli' ? await ghToken() : method === 'token' ? appSettings.githubToken : appSettings.githubToken || await ghToken();
+  if (!token) throw new Error('Connect GitHub with GitHub CLI or enter a token in ClaspUI’s GitHub settings.');
+  return token;
+}
+
+ipcMain.handle('mapper:github', mapperResult(async (_event, { interactive, method }) => {
+  try {
+    if (interactive === true) {
+      method = 'cli';
+      const token = await ghToken();
+      if (token) {
+        try {
+          const user = await validateGithubToken(token);
+          return { message: 'GitHub CLI connected as ' + user.login };
+        } catch (error) {
+          if (error.status !== 401) throw error;
+        }
+      }
+      await signInGithub();
+    }
+    const user = await validateGithubToken(await mapperGithubSession(method));
+    return { message: 'GitHub connected as ' + user.login };
+  } catch (error) {
+    if (error.status === 401) throw new Error('GitHub rejected the credential. Update the saved token or reconnect with GitHub CLI.');
+    throw error;
+  }
+}));
+
+ipcMain.handle('mapper:capture', mapperResult(async (_event, input) => {
+  let snapshot;
+  if (input.kind === 'github') {
+    const [owner, repo, extra] = String(input.repo || '').split('/');
+    if (extra !== undefined) throw new Error('Enter a GitHub repository as owner/repository.');
+    const token = await mapperGithubSession(input.method);
+    const request = async endpoint => {
+      const response = await fetch('https://api.github.com' + endpoint, {
+        headers: { Authorization: 'Bearer ' + token, Accept: 'application/vnd.github+json', 'User-Agent': 'ClaspUI' },
+        signal: AbortSignal.timeout(25000)
+      });
+      if (!response.ok) throw Object.assign(new Error(response.status === 404 ? 'GitHub source is unavailable. Check the repository, ref, and account access.' :
+        response.status === 401 ? 'GitHub rejected the credential. Reconnect and retry.' : 'GitHub could not return source (HTTP ' + response.status + ').'), {
+        rateLimit: response.status === 429 || (response.status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after')))
+      });
+      return response.json();
+    };
+    const pull = /^pull\/([1-9]\d*)$/.exec(input.ref || '');
+    const target = await mapper.resolveGithub(request, pull ? { owner, repo, route: 'pull', parts: [pull[1]], scope: input.scope } :
+      { owner, repo, ref: input.ref, scope: input.scope });
+    snapshot = await mapper.captureGithub(request, target, false);
+  } else if (input.kind === 'apps') {
+    const projectId = extractScriptId(input.projectId);
+    if (!projectId || !/^[A-Za-z0-9_-]+$/.test(projectId)) throw new Error('Enter a valid Apps Script project ID or editor URL.');
+    const clasp = await checkClaspInstalled();
+    if (!clasp.installed || !(await checkLoginStatus(clasp.version)).loggedIn) {
+      throw new Error('Sign in to Google through ClaspUI before mapping this project.');
+    }
+    const tmp = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'claspui-map-'));
+    try {
+      try {
+        await executeCommand('clasp clone ' + projectId, { cwd: tmp, quiet: true });
+      } catch {
+        throw new Error('Could not fetch this saved project. Check the project ID, Google account access, and Apps Script API settings.');
+      }
+      snapshot = { kind: 'apps', title: 'Apps Script ' + projectId, projectId, detail: 'Latest saved project',
+        files: await localFiles(tmp), capturedAt: new Date().toISOString() };
+    } finally {
+      const resolved = path.resolve(tmp);
+      if (path.dirname(resolved) === path.resolve(os.tmpdir()) && path.basename(resolved).startsWith('claspui-map-')) {
+        await fs.promises.rm(resolved, { recursive: true, force: true });
+      }
+    }
+  } else if (input.kind === 'local') {
+    let folder;
+    if (input.folder) {
+      folder = resolveIdePath(input.folder);
+      if (!mapperPickedRoots.has(folder)) throw new Error('Choose the folder with Code Mapper or the IDE folder picker first.');
+    } else {
+      const result = await dialog.showOpenDialog(mainWindow, { properties: ['openDirectory'] });
+      if (result.canceled) return {};
+      folder = result.filePaths[0];
+    }
+    snapshot = { kind: 'local', title: path.basename(folder) || folder,
+      files: await localFiles(folder), capturedAt: new Date().toISOString() };
+  } else throw new Error('Choose a Code Mapper source.');
+  mapperSnapshot = snapshot;
+  mapperSnapshotId = crypto.randomUUID();
+  return { snapshot: mapper.inventory(snapshot), message: 'Captured ' + snapshot.files.length + ' entries.' };
+}));
+
+ipcMain.handle('mapper:saved', mapperResult(async (_event, operation) => {
+  const filters = [{ name: 'Code Mapper snapshot', extensions: ['json'] }];
+  if (operation === 'save' && mapperSnapshot) {
+    const result = await dialog.showSaveDialog(mainWindow, { defaultPath: 'code-mapper-snapshot.json', filters,
+      title: 'Save snapshot including captured source' });
+    if (result.canceled) return {};
+    await fs.promises.writeFile(result.filePath, JSON.stringify(mapperSnapshot), 'utf8');
+    return { message: 'Snapshot saved.' };
+  }
+  if (operation !== 'open') throw new Error('Capture a snapshot first.');
+  const result = await dialog.showOpenDialog(mainWindow, { properties: ['openFile'], filters });
+  if (result.canceled) return {};
+  const filename = result.filePaths[0];
+  if ((await fs.promises.stat(filename)).size > 20 * 1024 * 1024) throw new Error('Snapshot is too large.');
+  const restored = mapper.parseSnapshot(await fs.promises.readFile(filename, 'utf8'));
+  mapperSnapshot = restored;
+  mapperSnapshotId = crypto.randomUUID();
+  return { snapshot: mapper.inventory(restored), message: 'Snapshot reopened from disk.' };
+}));
+
+ipcMain.handle('mapper:analysisSnapshot', (event) => {
+  if (!event.senderFrame?.url.startsWith('app://claspui/') || !mapperSnapshot) {
+    return { success: false, error: 'Capture or open a snapshot first.' };
+  }
+  return { success: true, snapshot: mapperSnapshot, snapshotId:mapperSnapshotId };
+});
+
+const { createService: createMapperAI } = require('./mapper-ai');
+let mapperAiState;
+const mapperAI = createMapperAI({
+  readState: () => mapperAiState,
+  writeState: state => { mapperAiState = state; },
+  getSnapshot(id) {
+    if (!mapperSnapshot || id !== mapperSnapshotId) throw new Error('The Code Mapper snapshot changed. Select source and preview it again.');
+    return { id:mapperSnapshotId, snapshot:mapperSnapshot };
+  },
+  isSensitive:mapper.sensitiveFile
+});
+
+ipcMain.handle('mapper:ai', async (event, action, input) => {
+  if (event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== 'app://claspui/index.html') {
+    return { success:false, error:'Open AI from the ClaspUI Code Mapper.' };
+  }
+  try {
+    return { success:true, ...await mapperAI.handle(action,input,{ owner:String(event.sender.id) }) };
+  } catch (error) {
+    return { success:false, error:error.message || 'The AI request could not be completed.' };
+  }
+});
+
+ipcMain.handle('mapper:export',async (event,payload) => {
+  if (event.senderFrame !== event.sender.mainFrame || event.senderFrame?.url !== 'app://claspui/index.html') {
+    return { success:false,error:'Open exports from the ClaspUI Code Mapper.' };
+  }
+  const name = payload?.name;
+  const bytes = payload?.bytes;
+  if (typeof name !== 'string' || !/^[a-z0-9_][a-z0-9_.-]{0,180}\.(?:md|svg|pdf|png|html|zip)$/i.test(name) ||
+      !(bytes instanceof Uint8Array) || !bytes.length || bytes.length > 100*1024*1024) {
+    return { success:false,error:'This map export is invalid or exceeds the save limit.' };
+  }
+  try {
+    const save = await dialog.showSaveDialog(mainWindow,{ title:'Save Code Mapper export',defaultPath:name,
+      filters:[{name:'Code Mapper export',extensions:[path.extname(name).slice(1)]}] });
+    if (save.canceled || !save.filePath) return {success:true,canceled:true};
+    await fs.promises.writeFile(save.filePath,bytes);
+    return {success:true};
+  } catch (error) {
+    return {success:false,error:'Could not save the map export. Check the destination and try again.'};
   }
 });

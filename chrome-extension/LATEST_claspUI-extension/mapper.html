@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>ClaspUI Code Mapper snapshot</title>
+<link rel="stylesheet" href="mapper.css">
+<link rel="stylesheet" href="mapper-ui.css">
+<link rel="stylesheet" href="mapper-ai.css">
+</head>
+<body class="mapper-page">
+<main>
+<h1>Code Mapper</h1>
+<div id="snapshot-controls" class="claspui-mapper-actions">
+  <button id="save" type="button" disabled>Save snapshot with source</button>
+  <button id="export" type="button" disabled>Export map</button>
+  <button id="ai-settings" type="button">AI settings</button>
+  <label>Open saved snapshot <input id="open" type="file" accept=".json,application/json"></label>
+</div>
+<p id="status" role="status"></p>
+<h2 id="summary"></h2>
+<section id="workspace" aria-label="Local code analysis" hidden></section>
+</main>
+<script src="mapper-sources.js"></script>
+<script src="mapper-ui.js"></script>
+<script src="mapper-ai.js"></script>
+<script src="mapper-ai-ui.js"></script>
+  <script src="mapper-vendor/jspdf.umd.min.js"></script>
+  <script src="mapper-vendor/fflate.umd.js"></script>
+  <script src="mapper-export.js"></script>
+  <script src="mapper-export-ui.js"></script>
+<script src="mapper-viewer.js"></script>
+</body>
+</html>

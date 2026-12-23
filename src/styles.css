@@ -7,6 +7,8 @@
    CSS Variables / Design Tokens
    ============================================================================ */
 
+[hidden] { display: none !important; }
+
 :root {
   /* Colors */
   --bg-primary: #0f1419;

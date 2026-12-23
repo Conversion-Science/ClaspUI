@@ -1,3 +1,4 @@
+if (typeof importScripts === 'function') importScripts('mapper-sources.js', 'mapper-ai.js');
 const extension = globalThis.browser ?? chrome;
 
 const CONFIG = {
@@ -71,7 +72,7 @@ async function gasRequest(scriptId, suffix = '', options = {}) {
   }
   if (!response.ok) {
     const details = await response.json().catch(() => ({}));
-    throw new Error(details.error?.message || 'Apps Script API error: ' + response.status);
+    throw Object.assign(new Error(details.error?.message || 'Apps Script API error: ' + response.status), { status: response.status });
   }
   return response.json();
 }
@@ -201,7 +202,7 @@ async function githubRequest(token, endpoint, options = {}) {
     ...options,
     signal: AbortSignal.timeout(25000),
     headers: {
-      'Authorization': `Bearer ${token}`,
+      ...(token ? { Authorization: 'Bearer ' + token } : {}),
       'Accept': 'application/vnd.github+json',
       'Content-Type': 'application/json',
       ...options.headers
@@ -209,7 +210,7 @@ async function githubRequest(token, endpoint, options = {}) {
   });
   if (!response.ok) {
     const error = await response.json().catch(() => ({}));
-    throw new Error(error.message || `GitHub API error: ${response.status}`);
+    throw Object.assign(new Error(error.message || 'GitHub API error: ' + response.status), { status: response.status, rateLimit: response.status === 429 || (response.status === 403 && (response.headers.get('x-ratelimit-remaining') === '0' || response.headers.has('retry-after'))) });
   }
   return response.json();
 }
@@ -274,8 +275,13 @@ async function pullFromGithub(token, owner, repo, branch, scriptId) {
 // ============================================================================
 
 extension.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (typeof request?.action === 'string' && request.action.startsWith('mapper:')) {
+    mapperMessage(request, sender).then(result => sendResponse({ success: true, ...result }))
+      .catch(error => sendResponse({ success: false, error: error.message, code: error.code }));
+    return true;
+  }
   const projectId = sender.url?.match(CONFIG.editorUrlPattern)?.[1];
-  const fromSetup = sender.url === extension.runtime.getURL('setup.html');
+  const fromSetup = sender.url?.split(/[?#]/)[0] === extension.runtime.getURL('setup.html');
   if (!request || typeof request.action !== 'string') return false;
   const setupActions = ['gas:connect', 'gas:status', 'github:openSettings', 'github:connect', 'github:disconnect', 'github:connection'];
   if (fromSetup ? !setupActions.includes(request.action) : !projectId || sender.frameId !== 0) return false;
@@ -426,3 +432,204 @@ extension.contextMenus.onClicked.addListener((info, tab) => {
 extension.action.onClicked.addListener(() => {
   extension.tabs.create({ url: extension.runtime.getURL('setup.html') });
 });
+
+// Phase 2 source capture. Host pages receive status and inventory only.
+let mapperStorage = Promise.resolve();
+
+async function mapperGithubRequest(token, endpoint) {
+  try {
+    return await githubRequest(token, endpoint);
+  } catch (error) {
+    if (error.rateLimit) throw Object.assign(new Error('GitHub rate limit reached. Wait before preparing another snapshot or use a connected account.'), { rateLimit: true });
+    if (error.status === 401 || error.status === 404 || error.status === 403) {
+      const failure = new Error(error.status === 404 ? 'GitHub source is unavailable. Check the current ref and repository access.' :
+        'GitHub source access was denied or rate-limited. Check the ClaspUI connection and retry.');
+      failure.code = 'GITHUB_ACCESS';
+      failure.rateLimit = error.rateLimit;
+      throw failure;
+    }
+    throw error;
+  }
+}
+
+function queueMapper(work) {
+  const operation = mapperStorage.then(work);
+  mapperStorage = operation.catch(() => {});
+  return operation;
+}
+
+async function evictMapperState(items) {
+  const keys = items.flatMap(({ id }) => ['mapperModel:' + id, 'mapperView:' + id]);
+  if (keys.length) await extension.storage.session.remove(keys);
+}
+
+function saveMapperSnapshot(snapshot, ownerTab) {
+  const id = crypto.randomUUID();
+  return queueMapper(async () => {
+    const { mapperSnapshots = [] } = await extension.storage.session.get('mapperSnapshots');
+    let next = [{ id, snapshot, ownerTab }, ...mapperSnapshots].slice(0, 2);
+    await evictMapperState(mapperSnapshots.filter(old => !next.some(item => item.id === old.id)));
+    try {
+      await extension.storage.session.set({ mapperSnapshots: next });
+    } catch {
+      next = next.slice(0, 1);
+      await evictMapperState(mapperSnapshots);
+      await extension.storage.session.set({ mapperSnapshots: next });
+    }
+    return id;
+  });
+}
+
+async function getMapperSnapshot(id, ownerTab) {
+  const { mapperSnapshots = [] } = await extension.storage.session.get('mapperSnapshots');
+  const snapshot = mapperSnapshots.find(item => item.id === id &&
+    (ownerTab === undefined || ownerTab === item.ownerTab))?.snapshot;
+  if (!snapshot) throw Object.assign(new Error('This session snapshot is unavailable. Capture it again or open a saved snapshot.'), { code: 'SNAPSHOT_EXPIRED' });
+  return snapshot;
+}
+
+async function mapperMessage(request, sender) {
+  const mapper = globalThis.ClaspMapperSources;
+  const url = sender.url || '';
+  const scriptId = url.match(CONFIG.editorUrlPattern)?.[1];
+  const fromViewer = url.split(/[?#]/)[0] === extension.runtime.getURL('mapper.html');
+  if (fromViewer && request.action.startsWith('mapper:ai:')) return mapperAiRequest(request,sender);
+  if (fromViewer) {
+    const embedded = sender.frameId > 0;
+    const ownerTab = embedded ? sender.tab?.id : undefined;
+    if (embedded && ownerTab == null) throw new Error('Open the embedded mapper from its capture tab.');
+    const snapshot = await getMapperSnapshot(request.id,ownerTab);
+    const modelKey = 'mapperModel:' + request.id;
+    const viewKey = 'mapperView:' + request.id;
+    if (request.action === 'mapper:read') {
+      const cached = await extension.storage.session.get([modelKey, viewKey]);
+      return { snapshot: request.withSource === true ? snapshot : mapper.inventory(snapshot),
+        analysis: cached[modelKey], view: cached[viewKey] };
+    }
+    if (request.action === 'mapper:cacheAnalysis') {
+      if (!request.analysis || new TextEncoder().encode(JSON.stringify(request.analysis)).length > 950000) {
+        return { cacheSkipped:true };
+      }
+      return queueMapper(async () => {
+        await getMapperSnapshot(request.id,ownerTab);
+        await extension.storage.session.set({ [modelKey]: request.analysis });
+        return {};
+      });
+    }
+    if (request.action === 'mapper:saveView' && request.view && JSON.stringify(request.view).length <= 2000) {
+      return queueMapper(async () => {
+        await getMapperSnapshot(request.id,ownerTab);
+        await extension.storage.session.set({ [viewKey]: request.view });
+        return {};
+      });
+    }
+    throw new Error('This action is unavailable in the snapshot viewer.');
+  }
+  if (sender.frameId !== 0 || sender.tab?.id == null) throw new Error('Open Code Mapper from the top-level host page.');
+  const github = !scriptId && mapper.repoRoute(url);
+  const tabId = sender.tab.id;
+  switch (request.action) {
+    case 'mapper:prepare': {
+      if (scriptId) return { title: 'Apps Script project', detail: 'Latest saved files' };
+      const { claspui_github_token: token } = await extension.storage.local.get('claspui_github_token');
+      const target = await mapper.resolveGithub(endpoint => mapperGithubRequest(token, endpoint), github);
+      await extension.storage.session.set({ ['mapperTarget:' + tabId]: { url, target } });
+      return { title: target.title, ref: target.ref, sha: target.sha, detail: target.detail, scope: target.scope };
+    }
+    case 'mapper:connect':
+      if (scriptId) {
+        if (request.reconnect === true) {
+          if (pendingSignIn) await pendingSignIn.catch(() => {});
+          if (firefox) await extension.storage.session.remove('googleSession');
+          else {
+            const token = await getGoogleAuthToken().catch(() => null);
+            if (token) await extension.identity.removeCachedAuthToken({ token });
+          }
+        }
+        return connectGoogle();
+      }
+      await extension.tabs.create({ url: extension.runtime.getURL('setup.html') + '#github' });
+      return {};
+    case 'mapper:capture': {
+      let snapshot;
+      if (scriptId) {
+        let project;
+        try {
+          project = await fetchProjectContent(scriptId);
+        } catch (error) {
+          if (error.status === 403 || error.status === 404) {
+            throw new Error('This Google session cannot read the project. Check project sharing and Apps Script API access, then reconnect the account.');
+          }
+          throw error;
+        }
+        let bytes = 0;
+        const encoder = new TextEncoder();
+        const files = (project.files || []).map(file => {
+          const source = file.source ?? '';
+          const size = encoder.encode(source).length;
+          const path = file.name + (CONFIG.gasFileTypeMap[file.type] || '.txt');
+          if (mapper.sensitiveFile(path)) return { path, omitted: 'credential file' };
+          if (size > 256 * 1024 || bytes + size > 3 * 1024 * 1024) return { path, omitted: 'size limit' };
+          bytes += size;
+          return { path, source };
+        });
+        snapshot = { kind: 'apps', title: 'Apps Script ' + scriptId, projectId: scriptId,
+          detail: 'Latest saved project', files, capturedAt: new Date().toISOString() };
+      } else {
+        const key = 'mapperTarget:' + tabId;
+        const prepared = (await extension.storage.session.get(key))[key];
+        if (!prepared || prepared.url !== url) throw new Error('Refresh the scope before capturing this GitHub page.');
+        const { claspui_github_token: token } = await extension.storage.local.get('claspui_github_token');
+        snapshot = await mapper.captureGithub(endpoint => mapperGithubRequest(token, endpoint), prepared.target,
+          request.wholeBranch === true, token ? undefined : 40);
+      }
+      const id = await saveMapperSnapshot(snapshot,tabId);
+      return { id, count: snapshot.files.length, capturedAt: snapshot.capturedAt,
+        omitted: snapshot.files.filter(file => file.omitted).length };
+    }
+    case 'mapper:open':
+      await getMapperSnapshot(request.id,tabId);
+      const theme = ['github-light','github-dark','apps'].includes(request.theme) ? request.theme : '';
+      await extension.tabs.create({ url: extension.runtime.getURL('mapper.html') + '?theme=' + theme + '#' + encodeURIComponent(request.id) });
+      return {};
+    default:
+      throw new Error('Unknown Code Mapper action.');
+  }
+}
+
+extension.tabs.onRemoved.addListener(tabId => {
+  extension.storage.session.remove('mapperTarget:' + tabId).catch(() => {});
+});
+
+const AI_STATE = 'mapperAiSession';
+const mapperAI = globalThis.ClaspMapperAI.createService({
+  async readState() { return (await extension.storage.session.get(AI_STATE))[AI_STATE]; },
+  async writeState(state) {
+    if (state.config) await extension.storage.session.set({ [AI_STATE]:state });
+    else await extension.storage.session.remove(AI_STATE);
+  },
+  async getSnapshot(id) {
+    if (!id) throw new Error('Capture or open a snapshot before selecting source.');
+    return { id, snapshot:await getMapperSnapshot(id) };
+  },
+  isSensitive:globalThis.ClaspMapperSources.sensitiveFile,
+  browser:true,
+  async fetcher(url, options) {
+    const origins = [new URL(url).origin + '/*'];
+    if (!await extension.permissions.contains({ origins })) throw Object.assign(new Error('Provider permission was not granted.'),{ code:'AI_PERMISSION' });
+    return fetch(url,options);
+  }
+});
+
+async function mapperAiRequest(request, sender) {
+  if (sender.frameId !== 0 || sender.tab?.id == null) {
+    throw new Error('Open the snapshot in its own extension tab to use AI.');
+  }
+  const owner = String(sender.tab.id) + ':' + (sender.documentId || sender.url);
+  const action = request.action.slice('mapper:ai:'.length);
+  if (action === 'import') {
+    const snapshot = globalThis.ClaspMapperSources.parseSnapshot(request.text);
+    return { snapshotId:await saveMapperSnapshot(snapshot,sender.tab.id) };
+  }
+  return mapperAI.handle(action,request,{ owner });
+}
