@@ -15,6 +15,12 @@ const claspuiAPI = {
   // System Operations
   // ---------------------------------------------------------------------------
 
+  mapperGithub: (options) => ipcRenderer.invoke('mapper:github', options),
+  mapperExport: (payload) => ipcRenderer.invoke('mapper:export', payload),
+  mapperAi: (action, input) => ipcRenderer.invoke('mapper:ai', action, input),
+  mapperAnalysisSnapshot: () => ipcRenderer.invoke('mapper:analysisSnapshot'),
+  mapperCapture: (input) => ipcRenderer.invoke('mapper:capture', input),
+  mapperSaved: (operation) => ipcRenderer.invoke('mapper:saved', operation),
   checkStatus: () => ipcRenderer.invoke('system:checkStatus'),
   installClasp: () => ipcRenderer.invoke('clasp:install'),
   openFolder: (folderPath) => ipcRenderer.invoke('system:openFolder', folderPath),

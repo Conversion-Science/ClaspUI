@@ -52,6 +52,7 @@ const elements = {
   pushView: document.getElementById('pushView'),
   settingsView: document.getElementById('settingsView'),
   githubView: document.getElementById('githubView'),
+  mapperView: document.getElementById('mapperView'),
   ideView: document.getElementById('ideView'),
   projectCount: document.getElementById('projectCount'),
   searchInput: document.getElementById('searchInput'),
@@ -324,8 +325,12 @@ function showInitScreen() {
 function showDashboard() {
   elements.initScreen.classList.add('hidden');
   elements.dashboardScreen.classList.remove('hidden');
-  elements.userEmail.textContent = state.userEmail || 'Unknown';
-  updateStatusBadge('connected', 'Connected');
+  elements.userEmail.textContent = state.userEmail || 'Google not connected';
+  for (const item of elements.navItems) {
+    item.hidden = !state.isLoggedIn && !['mapper', 'github', 'ide', 'settings'].includes(item.dataset.view);
+  }
+  elements.logoutBtn.hidden = !state.isLoggedIn;
+  updateStatusBadge(state.isLoggedIn ? 'connected' : 'disconnected', state.isLoggedIn ? 'Connected' : 'Google not connected');
 }
 
 function switchView(viewName) {
@@ -334,7 +339,7 @@ function switchView(viewName) {
   });
 
   // Hide all views
-  ['projectsView', 'manualView', 'pushView', 'settingsView', 'githubView', 'ideView'].forEach(view => {
+  ['projectsView', 'manualView', 'pushView', 'settingsView', 'githubView', 'ideView', 'mapperView'].forEach(view => {
     if (elements[view]) {
       elements[view].classList.add('hidden');
       elements[view].classList.remove('active');
@@ -348,6 +353,7 @@ function switchView(viewName) {
     push: elements.pushView,
     settings: elements.settingsView,
     github: elements.githubView,
+    mapper: elements.mapperView,
     ide: elements.ideView
   };
 
@@ -1265,6 +1271,7 @@ async function ideOpenFolderInEditor(folderPath) {
   const folderName = folderPath.split(/[\\/]/).pop();
   elements.ideProjectLabel.textContent = folderName;
   elements.ideProjectName.textContent = folderPath;
+  document.getElementById('mapperUseIdeFolder').disabled = false;
 
   await ideLoadDirectory(folderPath, elements.ideFileTree);
   addLog(`IDE project opened: ${folderPath}`, 'success');
@@ -1353,6 +1360,10 @@ async function pullAndOpenInIde(input) {
 
 function initEventListeners() {
   // Navigation
+  document.getElementById('mapperFromSetup').addEventListener('click', () => {
+    showDashboard();
+    switchView('mapper');
+  });
   elements.navItems.forEach(item => {
     item.addEventListener('click', () => switchView(item.dataset.view));
   });

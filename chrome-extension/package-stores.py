@@ -12,6 +12,10 @@ FIREFOX_CLIENT = "731507155155-76huo3pq8guma95nci873qh864erhqus.apps.googleuserc
 
 FILES = (
     "background.js", "content.css", "content.js", "privacy.html", "setup.css", "setup.html", "setup.js",
+    "mapper-sources.js", "mapper-content.js", "mapper-viewer.js", "mapper.css", "mapper.html",
+    "mapper-analysis.mjs", "mapper-worker.mjs", "mapper-ui.js", "mapper-ui.css",
+    "mapper-ai.js", "mapper-ai-ui.js", "mapper-ai.css",
+    "mapper-export.js", "mapper-export-ui.js",
     "icons/icon16.png", "icons/icon48.png", "icons/icon128.png",
     "icons/logo-black.svg", "icons/logo-white.svg",
     "lib/prettier/LICENSE", "lib/prettier/standalone.js",
@@ -37,11 +41,12 @@ def main():
     args.output.mkdir(parents=True, exist_ok=True)
 
     source_manifest = json.loads((SOURCE / "manifest.json").read_text(encoding="utf-8"))
-    files = {name: (SOURCE / name).read_bytes() for name in FILES}
+    vendor = tuple(file.relative_to(SOURCE).as_posix() for file in sorted((SOURCE / "mapper-vendor").iterdir()) if file.is_file())
+    files = {name: (SOURCE / name).read_bytes() for name in (*FILES, *vendor)}
     version = source_manifest["version"]
     chrome = {key: value for key, value in source_manifest.items() if key != "key"}
     firefox = {key: value for key, value in chrome.items() if key not in {"oauth2", "minimum_chrome_version"}}
-    firefox["background"] = {"scripts": ["firefox-oauth.js", "background.js"]}
+    firefox["background"] = {"scripts": ["firefox-oauth.js", "mapper-sources.js", "mapper-ai.js", "background.js"]}
     firefox["browser_specific_settings"] = {
         "gecko": {
             "id": FIREFOX_ID,
@@ -69,7 +74,13 @@ def main():
         "Upload the Firefox ZIP from dist/. The application JavaScript is plain source. "
         "The packaged Prettier files are unmodified browser distributions from the official "
         "prettier@3.10.1 npm package. parser-babel.js and parser-html.js correspond to "
-        "plugins/babel.js and plugins/html.js. See lib/prettier/LICENSE.\n"
+        "plugins/babel.js and plugins/html.js. See lib/prettier/LICENSE.\n\n"
+        "The offline mapper bundles web-tree-sitter@0.25.10 and selected grammar binaries "
+        "from tree-sitter-wasm@2.0.5. Only the grammar compression and runtime file extension "
+        "differ from the npm artifacts. See mapper-vendor/LICENSE-runtime.txt and "
+        "mapper-vendor/LICENSE-grammars.txt.\n\n"
+        "Local exports bundle the jsPDF 4.2.1 and fflate 0.8.4 browser distributions. "
+        "See mapper-vendor/LICENSE-jspdf.txt and mapper-vendor/LICENSE-fflate.txt.\n"
     ).encode()
     write_zip(args.output / (prefix + "-firefox-source.zip"), source)
     print(args.output.resolve())

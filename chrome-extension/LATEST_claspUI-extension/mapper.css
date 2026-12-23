@@ -1,0 +1,42 @@
+#claspui-mapper-trigger, .claspui-mapper button, .claspui-mapper select, .mapper-page button {
+  font: inherit;
+  border: 1px solid var(--borderColor-default, var(--color-border-default, #c4c7c5));
+  border-radius: 6px;
+  color: inherit;
+  background: var(--bgColor-muted, var(--color-canvas-subtle, #f8f9fa));
+  min-block-size: 32px;
+  padding: 4px 10px;
+}
+#claspui-mapper-trigger { margin-inline: 6px; }
+.claspui-mapper {
+  box-sizing: border-box;
+  inline-size: min(720px, calc(100% - 28px));
+  max-block-size: calc(100dvh - 28px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--borderColor-default, var(--color-border-default, #c4c7c5));
+  border-radius: 10px;
+  padding: 16px;
+  background: var(--bgColor-default, var(--color-canvas-default, #fff));
+  color: var(--fgColor-default, var(--color-fg-default, #1f1f1f));
+  font: 14px/1.5 system-ui, sans-serif;
+}
+.claspui-mapper-apps { font-family: 'Google Sans', Roboto, Arial, sans-serif; }
+.claspui-mapper::backdrop { background: rgb(0 0 0 / 55%); }
+html:has(.claspui-mapper[open]) { overflow: hidden; }
+.claspui-mapper h2 { margin: 0 auto 0 0; }
+.claspui-mapper-actions { display: flex; flex-wrap: wrap; gap: 8px; align-items: center; }
+.claspui-mapper :focus-visible, #claspui-mapper-trigger:focus-visible { outline: 2px solid currentColor; outline-offset: 2px; }
+.claspui-mapper [hidden] { display: none !important; }
+.mapper-page { font: 14px/1.5 system-ui, sans-serif; color-scheme: light dark; margin: 0; }
+.mapper-page main { max-inline-size: 900px; padding: 20px; margin-inline: auto; }
+.claspui-mapper li, .mapper-page li { overflow-wrap: anywhere; }
+
+
+.claspui-mapper:has(.claspui-mapper-frame:not([hidden])) { inline-size: min(1130px, calc(100% - 28px)); }
+.claspui-mapper-frame {display:block;inline-size:100%;block-size:min(70dvh,660px);border:0;}
+.mapper-page main { max-inline-size: 1180px; }
+.mapper-page[data-embedded=true] main { padding:8px; }
+.mapper-page[data-embedded=true] #snapshot-controls { display:none; }
+.mapper-page[data-host-theme=github-dark] {background:#0d1117;color:#f0f6fc;color-scheme:dark;}
+.mapper-page[data-host-theme=github-light],.mapper-page[data-host-theme=apps] {background:#fff;color:#1f2328;color-scheme:light;}

@@ -3,13 +3,15 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; worker-src 'self';">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; worker-src 'self'; img-src 'self' blob: data:;">
   <title>ClaspUI - Apps Script Backup Manager</title>
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
   <link rel="stylesheet" href="github-styles.css">
+  <link rel="stylesheet" href="mapper-ui.css">
+  <link rel="stylesheet" href="mapper-ai.css">
 </head>
 <body>
   <!-- Title Bar (Draggable) -->
@@ -39,6 +41,7 @@
         
         <div class="init-status" id="initStatus"></div>
         <div class="init-actions" id="initActions"></div>
+        <button type="button" id="mapperFromSetup" class="btn btn-secondary">Open Code Mapper</button>
         <div class="setup-progress" id="setupProgress" hidden>
           <progress aria-label="ClaspUI setup in progress"></progress>
           <p id="setupProgressMessage" role="status"></p>
@@ -102,6 +105,7 @@
             </svg>
             GitHub
           </button>
+          <button class="nav-item" data-view="mapper">Code Mapper</button>
           <button class="nav-item" data-view="settings">
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
               <circle cx="12" cy="12" r="3"/>
@@ -472,6 +476,39 @@
 
 
         <!-- Settings View -->
+        <div id="mapperView" class="view hidden">
+          <div class="github-container">
+            <h2>Code Mapper</h2>
+            <button type="button" id="mapperExport" class="btn btn-secondary" disabled>Export map</button>
+            <button type="button" id="mapperAiSettings" class="btn btn-secondary">AI settings</button>
+            <p>Choose a source to capture a read-only snapshot.</p>
+            <div class="github-form-group">
+              <label for="mapperSource">Source</label>
+              <select id="mapperSource"><option value="local">Local folder</option><option value="apps">Apps Script</option><option value="github">GitHub</option></select>
+            </div>
+            <div data-mapper-source="github" hidden>
+              <div class="github-form-group"><label for="mapperGithubMethod">GitHub connection</label><select id="mapperGithubMethod"><option value="auto">Reuse available connection</option><option value="token">ClaspUI token</option><option value="cli">GitHub CLI session</option></select></div>
+              <button type="button" id="mapperGithubStatus" class="btn btn-secondary">Check GitHub connection</button>
+              <button type="button" id="mapperGithubSignIn" class="btn btn-secondary">Sign in with GitHub CLI</button>
+              <div class="github-form-group"><label for="mapperRepo">Repository</label><input id="mapperRepo" placeholder="owner/repository"></div>
+              <div class="github-form-group"><label for="mapperRef">GitHub ref</label><input id="mapperRef" placeholder="Default branch, refs/tags/v1, commit SHA, or pull/123"></div>
+              <div class="github-form-group"><label for="mapperFolder">Folder (optional)</label><input id="mapperFolder" placeholder="Entire repository"></div>
+            </div>
+            <div data-mapper-source="apps" hidden>
+              <button type="button" id="mapperGoogleSetup" class="btn btn-secondary">Open Google setup</button>
+              <button type="button" id="mapperGoogleSignIn" class="btn btn-secondary">Sign in to Google</button>
+              <div class="github-form-group"><label for="mapperProjectId">Apps Script project ID or URL</label><input id="mapperProjectId"></div>
+              <p>Uses the latest saved files. Save changes in Apps Script before capturing.</p>
+            </div>
+            <div data-mapper-source="local"><label><input type="checkbox" id="mapperUseIdeFolder" disabled> Use the open IDE project folder</label></div>
+            <button type="button" id="mapperCapture" class="btn btn-primary">Capture snapshot</button>
+            <button type="button" id="mapperSave" class="btn btn-secondary" disabled>Save snapshot with source</button>
+            <button type="button" id="mapperOpen" class="btn btn-secondary">Open saved snapshot</button>
+            <p id="mapperStatus" role="status"></p>
+            <h3 id="mapperSnapshot"></h3>
+            <section id="mapperWorkspace" aria-label="Local code analysis" hidden></section>
+          </div>
+        </div>
         <div id="settingsView" class="view hidden">
           <div class="settings-container">
             <h2>Settings</h2>
@@ -567,8 +604,16 @@
   <!-- Toast Container -->
   <div id="toastContainer" class="toast-container"></div>
 
+  <script src="mapper-vendor/jspdf.umd.min.js"></script>
+  <script src="mapper-vendor/fflate.umd.js"></script>
   <script src="vendor/vs/loader.js"></script>
   <script src="renderer.js"></script>
   <script src="github-renderer.js"></script>
+  <script src="mapper-ui.js"></script>
+  <script src="mapper-ai.js"></script>
+  <script src="mapper-ai-ui.js"></script>
+  <script src="mapper-export.js"></script>
+  <script src="mapper-export-ui.js"></script>
+  <script src="mapper-renderer.js"></script>
 </body>
 </html>
